@@ -1,0 +1,7 @@
+# Dataset pipeline (phase 1). All permissive licenses (BSD / ISC / MIT / Apache).
+numpy>=1.26
+scipy>=1.11          # resampling, K-weighting filter
+soundfile>=0.12      # libsndfile: read wav/flac/ogg, write FLAC
+librosa>=0.10        # pYIN pitch tracking, onset detection (ISC)
+requests>=2.31       # NSynth streaming, Freesound API
+pytest>=8            # tests

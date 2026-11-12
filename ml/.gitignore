@@ -1,0 +1,11 @@
+# Audio and built datasets are never committed -- only code and manifests.
+data/
+.venv/
+__pycache__/
+.pytest_cache/
+*.wav
+*.flac
+*.ogg
+*.mp3
+*.tar
+*.tar.gz

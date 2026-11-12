@@ -1,0 +1,80 @@
+{
+  "notes": 186,
+  "total_seconds": 571.7,
+  "recordings": 186,
+  "by_source": {
+    "nsynth": 186
+  },
+  "by_license": {
+    "CC-BY-4.0": 186
+  },
+  "by_instrument": {
+    "synth bass": 31,
+    "electric piano": 25,
+    "strings": 22,
+    "acoustic guitar": 20,
+    "electric organ": 18,
+    "reed": 12,
+    "brass": 11,
+    "synth flute": 8,
+    "electric guitar": 7,
+    "mallet": 7,
+    "synth keys": 7,
+    "piano": 6,
+    "electric bass": 5,
+    "flute": 3,
+    "synth voice": 3,
+    "voice": 1
+  },
+  "by_family": {
+    "keyboard": 38,
+    "bass": 36,
+    "guitar": 27,
+    "string": 22,
+    "organ": 18,
+    "reed": 12,
+    "brass": 11,
+    "flute": 11,
+    "mallet": 7,
+    "vocal": 4
+  },
+  "pitch_range": {
+    "min": 20,
+    "max": 108,
+    "min_name": "G#0",
+    "max_name": "C8"
+  },
+  "by_octave": {
+    "C0-B0": 5,
+    "C1-B1": 22,
+    "C2-B2": 34,
+    "C3-B3": 37,
+    "C4-B4": 31,
+    "C5-B5": 17,
+    "C6-B6": 22,
+    "C7-B7": 16,
+    "C8-B8": 2
+  },
+  "by_label": {
+    "tail=long tail": 157,
+    "texture=clean": 77,
+    "attack=punchy": 77,
+    "brightness=dark": 68,
+    "register=low": 61,
+    "envelope=sustained": 50,
+    "register=high": 49,
+    "attack=soft attack": 33,
+    "attack=slow swell": 28,
+    "brightness=bright": 12,
+    "texture=metallic": 9,
+    "tail=short tail": 6,
+    "texture=gritty": 3
+  },
+  "pitch_source": {
+    "label": 186
+  },
+  "rejections": {
+    "unpitched/polyphonic": 11,
+    "unstable f0": 3
+  }
+}
