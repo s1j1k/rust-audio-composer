@@ -1,0 +1,7 @@
+# Phase 2 (training on Colab / a GPU box). PyTorch itself is NOT listed: Colab ships
+# a CUDA build; elsewhere install the right one from https://pytorch.org first.
+-r requirements.txt
+transformers>=4.40   # flan-t5-base text encoder (Apache-2.0 weights, text only)
+sentencepiece>=0.2   # T5 tokenizer
+onnx>=1.16           # export for the Rust app
+onnxruntime>=1.18    # verifies the export matches PyTorch

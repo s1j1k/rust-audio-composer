@@ -9,3 +9,7 @@ __pycache__/
 *.mp3
 *.tar
 *.tar.gz
+# checkpoints and exported models
+*.pt
+*.onnx
+checkpoints/

@@ -1,13 +1,18 @@
-# ChorDAW text-to-sound: dataset pipeline (phase 1)
+# ChorDAW text-to-sound: dataset pipeline and training
 
 This folder builds the training data for ChorDAW's generative Sound Designer: a model
 that turns a description like *"bright plucked guzheng note, fast attack, long ringing
 decay"* plus a pitch into **one note of audio** — the same "one mono note at a known
 pitch" that a custom instrument's `NoteSample` holds in the app.
 
-Phase 1 is data only: download → license check → slice into single notes → auto-label
-→ caption → shard. No model training happens here. Audio is never committed; only code
-and manifests are.
+There are two phases:
+* Phase 1 (`chordaw_data/`) builds the data: download → license check → slice into
+  single notes → auto-label → caption → shard.
+* Phase 2 (`chordaw_model/` and `notebooks/train_colab.ipynb`) trains the model on
+  Colab and exports it to ONNX; see
+  [Training](#training-phase-2-colab-notebook).
+
+Audio is never committed; only code and manifests are.
 
 ```
 ml/
@@ -25,7 +30,10 @@ ml/
     shards.py        WebDataset tar writer/reader
     stats.py         stats.json / stats.md
     pipeline.py      `process` and `verify`
-  tests/             license gate, labelers on synthetic signals, end-to-end offline run
+  chordaw_model/     phase 2: VAE, DiT, flow matching, training, ONNX export
+  notebooks/         train_colab.ipynb (Colab training)
+  tests/             license gate, labelers on synthetic signals, end-to-end offline run,
+                     model smoke tests (when torch is installed)
   manifests/sample/  manifest + attribution + stats from the sample run below
 ```
 
@@ -272,8 +280,143 @@ plucked string's attack is a few ms, a bowed swell hundreds) and are meant to be
 re-tuned once a few thousand real notes are in: look at the descriptor distributions
 per instrument in the manifest and pick percentiles.
 
-## Next phases (not in this folder yet)
+## Training (phase 2): Colab notebook
 
-Audio VAE (spectral + adversarial losses) → diffusion transformer with flow matching,
-conditioned on T5 text embeddings + pitch, with classifier-free guidance → few-step
-distillation → ONNX export for local inference in the Rust app.
+[`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb) trains the model on a
+Colab GPU. All model code is in `chordaw_model/` (importable `.py` files); the notebook
+only calls it, so the same code runs on a rented GPU box from a plain script.
+
+```
+chordaw_model/
+  config.py       tiny (free T4, ~1 h) / full (L4, A100) / micro (CPU tests) configs
+  data.py         streams the WebDataset shards; license gate before training
+  vae.py          stage A: audio VAE + multi-resolution STFT loss + STFT discriminator
+  text.py         frozen flan-t5-base encoder with a per-caption cache
+  dit.py          stage B: diffusion transformer (cross-attention to text, adaLN for pitch/velocity)
+  flow.py         flow-matching loss, classifier-free guidance, Euler/Heun samplers
+  train.py        resumable, time-boxed, mixed-precision training loops
+  checkpoint.py   atomic checkpoints to Drive every N minutes
+  sample.py       prompts -> notes, pitch accuracy via the dataset's pYIN estimator
+  export_onnx.py  text_encoder / dit / decoder .onnx + chordaw_model.json for the Rust app
+notebooks/train_colab.ipynb
+```
+
+### How to run it
+
+1. Push the branch that has `ml/` to GitHub. The notebook clones the public repo; set
+   `BRANCH` in cell 2 if `ml/` isn't merged into `master` yet.
+2. Open the notebook in Colab (*File → Open notebook → GitHub*, or upload it), then
+   *Runtime → Change runtime type → GPU*.
+3. Run the cells top to bottom. Cell 1 picks `tiny` on a T4, and `full` on a GPU with
+   bf16 and more than 20 GB. Cell 3 builds the dataset from NSynth into your Drive
+   (`MyDrive/chordaw/dataset`) unless one is already there.
+4. **When Colab disconnects** (it will), reconnect and re-run cells 1–4, then the stage
+   you were in. Each stage resumes from
+   `MyDrive/chordaw/checkpoints/<config>/{vae,dit}/last.pt`, which is written every
+   `checkpoint_minutes`.
+
+| | tiny (free T4) | full (L4 / A100) |
+|---|---|---|
+| data | 4,000 NSynth valid notes (built in Colab once, ~15 min) | whole NSynth train split (+ Freesound); build it on a many-core box |
+| note length | 2 s (173 latent frames) | 4 s (345 frames) |
+| VAE | 32→512 channels, 32-dim latent, ~25 min | 64→768 channels, 64-dim latent, 200k steps |
+| DiT | 256 wide × 6 layers, ~30 min | 768 wide × 16 layers, 300k steps |
+| precision | fp16 + loss scaling (T4 has no bf16) | bf16 |
+
+The tiny run demonstrates the pipeline end to end: pitched notes that roughly follow the
+prompt. Real quality needs the full config, more data and many GPU hours.
+
+### What each stage does, and why
+
+**0. License gate.** `license_gate()` re-runs `verify` on the dataset: every manifest row
+*and* the JSON inside every shard. It refuses to train on anything that isn't CC0 /
+public domain / CC BY with provenance. Both training functions call it themselves, so
+jumping to a later cell can't skip it. It writes `ATTRIBUTION.md` next to the
+checkpoints, and the export copies it next to the ONNX files.
+
+**A. Audio VAE** (`vae.py`). A 4 s note is 176,400 samples. Running diffusion on that
+directly would be slow and wasteful. So an encoder first compresses every 512 samples
+into one latent frame (32–64 numbers), and a decoder learns to turn latents back into
+audio. It's trained with three losses:
+* a *multi-resolution STFT loss*: spectrogram distance at FFT sizes 128–2048, so sharp
+  attacks and exact harmonics both count (a sample-by-sample loss sounds muffled);
+* an *adversarial loss* from a multi-scale complex-STFT discriminator (EnCodec-style),
+  switched on after `disc_start` steps. It removes the metallic, phasey character that
+  spectral losses alone leave;
+* a small *KL term* that keeps the latent space smooth and near-Gaussian, which is what
+  the diffusion model needs.
+
+The VAE trains on short random crops, since it's fully convolutional and works on any
+length. Half of the crops start at the onset, because attacks are the hardest part to
+get right. Afterwards the training code measures the latents' standard deviation and
+stores `latent_scale`, so the diffusion model sees unit-variance data.
+
+**B. Diffusion transformer + flow matching** (`dit.py`, `flow.py`). The DiT learns to
+turn Gaussian noise into VAE latents.
+* *Flow matching (rectified flow)*: mix a clean latent and noise along a straight line,
+  `x_t = (1−t)·x0 + t·noise`, and train the network to predict the direction
+  `noise − x0` with a plain MSE loss. To generate, start from noise and step back
+  along the predicted direction. Straight paths need few steps (8–32), which matters
+  for running inside the app. `t` is drawn from a logit-normal distribution, so the
+  informative mid-noise levels get the most training.
+* *Text*: captions go through a frozen **flan-t5-base** encoder. Its weights are
+  Apache-2.0 and trained on text only, so no third-party audio weights are involved.
+  Each DiT block reads the tokens through **cross-attention**. Captions are templated,
+  so embeddings are cached and T5 runs once per distinct caption.
+* *Pitch and velocity* (MIDI 0–127) plus the noise level form one vector that sets each
+  block's scale, shift and gates (**adaLN-zero**). Pitch is a global property that has
+  to steer every frame, and this is the cheapest strong way to do that.
+* *Condition dropout → classifier-free guidance*: the caption (10% of the time), the
+  pitch (10%) and the velocity (20%) are swapped for learned "null" values. The model
+  therefore also learns to generate unconditionally. At sampling time,
+  `v = v_uncond + w·(v_cond − v_uncond)` with `w ≈ 2–5` makes it follow the prompt
+  more closely. Dropout is also why weakly labelled clips (generic captions, no
+  velocity) still help instead of confusing the model.
+* An EMA copy of the weights is what gets sampled and exported, because it gives
+  smoother results.
+
+**Monitoring.** Every `sample_every` steps, the notebook generates a fixed prompt set
+(`sample.DEFAULT_PROMPTS`, e.g. *"bright plucked guzheng note C4"*, *"dark gritty 808
+C2"*, *"soft felt piano A3"*). It plays them inline, saves WAVs to Drive and prints
+**pitch accuracy**: the share of notes within 50 cents of the requested MIDI pitch,
+measured with the same pYIN estimator the dataset uses.
+* A trailing note name in a prompt becomes the pitch condition and the rest is the
+  caption. That mirrors the app, where the pitch comes from the key you press.
+* Prompts with words the dataset doesn't contain (e.g. "808" or "felt" when training on
+  NSynth only) rely on T5's general knowledge. They will be weak until the data covers
+  them.
+
+**C. Export** (`export_onnx.py`) writes:
+* `text_encoder.onnx`, with a fixed 48-token input, padded. T5's mask code is traced as
+  length-specific, so a variable length would export a wrong graph;
+* `dit.onnx`, one velocity evaluation;
+* `decoder.onnx`, latent → audio;
+* the tokenizer as `tokenizer.json`, which the Rust `tokenizers` crate can load;
+* `ATTRIBUTION.md`;
+* `chordaw_model.json`, with the shapes, `latent_scale`, null ids and the exact
+  Euler/Heun + guidance recipe.
+
+The ~10-line sampling loop runs in Rust via `ort`, so the step count and guidance can
+change without re-exporting. Every graph is checked against PyTorch in onnxruntime on
+fresh inputs. The output is one mono f32 note at 44.1 kHz at the requested MIDI pitch,
+which is the app's `NoteSample` contract.
+
+### Tests
+
+`python -m pytest` also runs the phase-2 smoke tests when PyTorch is installed (CPU is
+fine). To set that up locally, run
+`pip install torch --index-url https://download.pytorch.org/whl/cpu`, then
+`pip install -r requirements-train.txt`. The tests check:
+* tensor shapes;
+* that training refuses a dataset containing an NC clip;
+* VAE → DiT training with resume;
+* sampling and the pitch report;
+* ONNX export, including a tiny random T5;
+* that the DiT actually learns and follows its conditions on a toy problem.
+
+## Next phases
+
+* Few-step distillation, so 2–4 sampling steps sound like 16–32.
+* A larger, more diverse dataset: full NSynth, Freesound and other CC0/CC BY sources.
+* The Rust side: load the three ONNX graphs with `ort`, run the sampler, and write the
+  result into a custom instrument's `NoteSample`.
