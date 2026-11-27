@@ -11,6 +11,7 @@ use std::sync::Arc;
 const INDEX: &str = include_str!("web/index.html");
 const APP_JS: &str = include_str!("web/app.js");
 const DJ_JS: &str = include_str!("web/dj.js");
+const SEQ_JS: &str = include_str!("web/seq.js");
 const STYLE: &str = include_str!("web/style.css");
 const MANIFEST: &str = include_str!("web/manifest.webmanifest");
 const ICON: &str = include_str!("web/icon.svg");
@@ -31,6 +32,7 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
         .route("/", get(|| async { asset("text/html; charset=utf-8", INDEX) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }))
         .route("/dj.js", get(|| async { asset("text/javascript; charset=utf-8", DJ_JS) }))
+        .route("/seq.js", get(|| async { asset("text/javascript; charset=utf-8", SEQ_JS) }))
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", STYLE) }))
         .route(
             "/manifest.webmanifest",

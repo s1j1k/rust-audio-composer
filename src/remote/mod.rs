@@ -29,6 +29,7 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use crate::model::{FxParam, XfadeSide};
 use protocol::{chain_layouts, ClientMsg, DjSnapshot, InstrumentChoice, Layout, ServerMsg};
+pub use protocol::SeqSnapshot;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,6 +67,9 @@ pub enum RemoteEvent {
     DjWrite(bool),
     Play(bool),
     MixRecord(bool),
+    /// Step sequencer on a phone: toggle a step / run or pause the loop.
+    SeqToggle { row: u8, step: u8 },
+    SeqRun(bool),
     DevicesChanged,
 }
 
@@ -107,6 +111,8 @@ struct Settings {
     dj: DjSnapshot,
     dj_sent: Option<Instant>,
     meters_sent: Option<Instant>,
+    /// Last step-sequencer state sent to phones.
+    seq: SeqSnapshot,
 }
 
 struct Shared {
@@ -232,6 +238,7 @@ impl RemoteServer {
                 dj: DjSnapshot::default(),
                 dj_sent: None,
                 meters_sent: None,
+                seq: SeqSnapshot::default(),
             }),
             next_id: AtomicU64::new(1),
             ca_der,
@@ -403,6 +410,21 @@ impl RemoteServer {
         }
     }
 
+    /// Mirror the drum step sequencer on phones (sent only when it changes).
+    pub fn set_seq_state(&self, snap: SeqSnapshot) {
+        let changed = {
+            let mut s = self.shared.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let c = s.seq != snap;
+            if c {
+                s.seq = snap.clone();
+            }
+            c
+        };
+        if changed {
+            self.shared.broadcast(&ServerMsg::Seq(snap));
+        }
+    }
+
     /// Mirror the DJ mixer on phones. Sent when it changes, at most ~20 times a second
     /// (automation can change values every frame).
     pub fn set_dj_state(&self, snap: DjSnapshot) {
@@ -568,6 +590,7 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, addr: SocketAddr)
             .to_json(),
         );
         let _ = tx.send(ServerMsg::Dj(s.dj.clone()).to_json());
+        let _ = tx.send(ServerMsg::Seq(s.seq.clone()).to_json());
     }
     shared
         .devices
@@ -710,6 +733,8 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, addr: SocketAddr)
             ClientMsg::DjWrite { on } => shared.send_event(RemoteEvent::DjWrite(on)),
             ClientMsg::Play { on } => shared.send_event(RemoteEvent::Play(on)),
             ClientMsg::MixRec { on } => shared.send_event(RemoteEvent::MixRecord(on)),
+            ClientMsg::SeqTog { row, step } => shared.send_event(RemoteEvent::SeqToggle { row, step }),
+            ClientMsg::SeqRun { on } => shared.send_event(RemoteEvent::SeqRun(on)),
             ClientMsg::Curve { name } => {
                 if let Some(c) = VelocityCurve::from_key(&name) {
                     if let Ok(mut eng) = shared.engine.lock() {

@@ -72,18 +72,101 @@ impl NoteClip {
         }
     }
 
+    /// Timeline beat of content position 0. Notes are stored relative to this, and it
+    /// doesn't move when the clip is trimmed: `start_beat` is where the *visible*
+    /// window starts (content position `trim_start`). Trimming only moves the window, so
+    /// hidden notes come back when an edge is dragged out again.
+    pub fn origin(&self) -> f64 {
+        self.start_beat - self.trim_start
+    }
+
+    /// Content position of a timeline beat.
+    pub fn rel(&self, beat: f64) -> f64 {
+        beat - self.origin()
+    }
+
+    /// A note plays if it *starts* inside the visible window; it is cut off at the
+    /// window's end (see [`Self::note_play_length`]).
     pub fn note_is_visible(&self, note: &Note) -> bool {
-        let rel_end = note.end_beat();
         note.start_beat >= self.trim_start - 0.001
-            && rel_end <= self.visible_content_end() + 0.001
+            && note.start_beat < self.visible_content_end() - 0.001
     }
 
     pub fn note_absolute_start(&self, note: &Note) -> f64 {
-        self.start_beat + note.start_beat
+        self.origin() + note.start_beat
     }
 
     pub fn note_absolute_end(&self, note: &Note) -> f64 {
-        self.start_beat + note.end_beat()
+        self.origin() + note.end_beat()
+    }
+
+    /// How long a note triggered at `trigger` actually sounds: its length, cut off at the
+    /// end of the visible window (or of that loop pass).
+    pub fn note_play_length(&self, note: &Note, trigger: f64) -> f64 {
+        let len = self.visible_length();
+        let pass_end = if self.loop_enabled && len > 0.01 {
+            let k = ((trigger - self.start_beat) / len).floor().max(0.0);
+            self.start_beat + (k + 1.0) * len
+        } else {
+            self.timeline_end()
+        };
+        note.duration_beats.min((pass_end - trigger).max(0.0))
+    }
+
+    /// Widen the visible window so content `rel_start..rel_end` shows (after writing or
+    /// moving a note outside it). The notes stay where they are on the timeline.
+    pub fn reveal(&mut self, rel_start: f64, rel_end: f64) {
+        let rel_start = rel_start.max(0.0);
+        if rel_start < self.trim_start {
+            let d = self.trim_start - rel_start;
+            self.trim_start -= d;
+            self.start_beat -= d;
+        }
+        if rel_end > self.source_length {
+            self.source_length = rel_end;
+            self.content_length = rel_end;
+        }
+        if rel_end > self.visible_content_end() {
+            self.trim_end = (self.source_length - rel_end).max(0.0);
+        }
+        if self.loop_enabled {
+            self.loop_end_beat = self.loop_end_beat.max(self.start_beat + self.visible_length());
+        } else {
+            self.loop_end_beat = self.start_beat + self.visible_length();
+        }
+    }
+
+    /// Drag the left edge to timeline `beat` (from a drag that began with the clip's
+    /// origin at `origin`): hides or recovers notes, content stays in place.
+    pub fn drag_left_edge(&mut self, origin: f64, beat: f64) {
+        let max_trim = (self.source_length - self.trim_end - 0.25).max(0.0);
+        let trim = (beat - origin).clamp((-origin).max(0.0), max_trim).max(0.0);
+        self.trim_start = trim;
+        self.start_beat = origin + trim;
+        self.content_length = self.source_length;
+        self.fix_loop_end();
+    }
+
+    /// Drag the right edge to timeline `beat`: hides or recovers notes, and past the end
+    /// of the recorded content it adds empty space.
+    pub fn drag_right_edge(&mut self, beat: f64) {
+        let rel_end = (beat - self.origin()).max(self.trim_start + 0.25);
+        if rel_end > self.source_length {
+            self.source_length = rel_end;
+            self.content_length = rel_end;
+            self.trim_end = 0.0;
+        } else {
+            self.trim_end = self.source_length - rel_end;
+        }
+        self.fix_loop_end();
+    }
+
+    fn fix_loop_end(&mut self) {
+        if self.loop_enabled {
+            self.loop_end_beat = self.loop_end_beat.max(self.start_beat + self.visible_length());
+        } else {
+            self.loop_end_beat = self.start_beat + self.visible_length();
+        }
     }
 
     pub fn add_note(&mut self, note: Note) {
@@ -108,7 +191,11 @@ impl NoteClip {
             .max(0.25);
         let bar = 4.0_f64;
         let rounded = (content_end / bar).ceil() * bar;
-        self.source_length = self.source_length.max(rounded);
+        // Grow (to a whole bar) only when notes run past the end, so a clip split at a
+        // beat keeps its exact length.
+        if content_end > self.source_length + 1e-9 {
+            self.source_length = rounded;
+        }
         self.content_length = self.source_length;
         if !self.loop_enabled {
             self.loop_end_beat = self.start_beat + self.visible_length();
@@ -194,5 +281,61 @@ impl NoteClip {
             .filter(|(_, n)| n.start_beat >= rel_start && n.start_beat < rel_end)
             .map(|(i, _)| i)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip_with(notes: &[(u8, f64, f64)]) -> NoteClip {
+        let mut c = NoteClip::new(1, "c".into(), 8.0);
+        for &(p, b, d) in notes {
+            c.add_note(Note::new(p, b, d));
+        }
+        c
+    }
+
+    fn playing(c: &NoteClip) -> Vec<(u8, f64)> {
+        let mut v: Vec<(u8, f64)> = c
+            .notes
+            .iter()
+            .flat_map(|n| c.note_trigger_times(n, 1000.0).into_iter().map(move |t| (n.pitch, t)))
+            .collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v
+    }
+
+    #[test]
+    fn trimming_the_left_edge_hides_notes_in_place_and_recovers_them() {
+        let mut c = clip_with(&[(60, 0.0, 1.0), (62, 1.0, 1.0), (64, 2.0, 1.0)]);
+        assert_eq!(playing(&c), vec![(60, 8.0), (62, 9.0), (64, 10.0)]);
+        let origin = c.origin();
+        c.drag_left_edge(origin, 9.5);
+        assert_eq!(c.start_beat, 9.5);
+        // 62 starts before the new edge: hidden; 64 stays at beat 10.
+        assert_eq!(playing(&c), vec![(64, 10.0)]);
+        c.drag_left_edge(origin, 7.0); // can't go before the content start
+        assert_eq!(c.start_beat, 8.0);
+        assert_eq!(playing(&c), vec![(60, 8.0), (62, 9.0), (64, 10.0)]);
+    }
+
+    #[test]
+    fn trimming_the_right_edge_hides_and_recovers_and_can_add_space() {
+        let mut c = clip_with(&[(60, 0.0, 1.0), (64, 3.0, 1.0)]);
+        c.drag_right_edge(10.0);
+        assert_eq!(c.visible_length(), 2.0);
+        assert_eq!(playing(&c), vec![(60, 8.0)]);
+        c.drag_right_edge(14.0); // past the recorded 4 beats: empty space
+        assert_eq!(c.visible_length(), 6.0);
+        assert_eq!(playing(&c), vec![(60, 8.0), (64, 11.0)]);
+    }
+
+    #[test]
+    fn notes_crossing_the_edge_are_cut_off() {
+        let mut c = clip_with(&[(60, 0.0, 3.0)]);
+        c.drag_right_edge(9.0);
+        let n = c.notes[0].clone();
+        assert_eq!(c.note_play_length(&n, 8.0), 1.0);
     }
 }

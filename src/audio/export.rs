@@ -97,7 +97,7 @@ fn render_track_buffer(
                 let vel = note.velocity * master_volume;
                 scheduled.push((start, note.pitch, vel, false));
                 if !is_drum {
-                    let end = ((trigger_beat + note.duration_beats)
+                    let end = ((trigger_beat + clip.note_play_length(note, trigger_beat))
                         * project.beat_duration_secs()
                         * sample_rate as f64) as u64;
                     scheduled.push((end, note.pitch, vel, true));

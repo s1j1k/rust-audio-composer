@@ -18,6 +18,163 @@ pub fn x_from_beat(app: &DAWApp, beat: f64, origin_x: f32) -> f32 {
     origin_x + beat as f32 * beat_width(app)
 }
 
+/// Round to the nearest visible grid line (the subdivision depends on zoom).
+pub fn snap_to_grid(app: &DAWApp, beat: f64) -> f64 {
+    let g = grid_subdivision_beats(app.timeline_zoom);
+    ((beat / g).round() * g).max(0.0)
+}
+
+/// Where the playhead should go for a click/drag at `beat`: on a grid line when
+/// "snap playhead" is on, unless Alt is held.
+pub fn playhead_target(app: &DAWApp, ui: &Ui, beat: f64) -> f64 {
+    if app.snap_playhead && !ui.input(|i| i.modifiers.alt) {
+        snap_to_grid(app, beat)
+    } else {
+        beat
+    }
+}
+
+/// Height of the loop strip along the top of the timeline ruler.
+pub const LOOP_STRIP_HEIGHT: f32 = 11.0;
+
+#[derive(Clone, Copy)]
+enum LoopDrag {
+    /// Dragging out a new loop from this beat.
+    New(f64),
+    /// Moving one edge; the other edge stays at this beat.
+    Edge(f64),
+    /// Moving the whole loop; pointer offset from its start.
+    Move(f64),
+}
+
+/// The loop strip: drag to set a loop, drag its edges to resize it, drag the middle to
+/// move it, click it to turn looping on or off. Also shades the loop over the tracks.
+fn loop_strip(app: &mut DAWApp, ui: &mut Ui, strip: Rect, grid: Rect, id: &str) {
+    let origin_x = strip.min.x;
+    let resp = ui
+        .interact(strip, ui.id().with((id, "loop_strip")), egui::Sense::click_and_drag())
+        .on_hover_text("Loop: drag here to set a loop · drag its ends to resize · click it to turn looping on/off (Ctrl+L)");
+    let drag_id = ui.id().with((id, "loop_drag"));
+    let free = ui.input(|i| i.modifiers.alt);
+    let beat_at = |app: &DAWApp, x: f32| {
+        let b = beat_from_x(app, x, origin_x);
+        if free { b } else { snap_to_grid(app, b) }
+    };
+
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let b = beat_at(app, pos.x);
+            let mode = match app.loop_region {
+                Some((s, e)) => {
+                    let (xs, xe) = (x_from_beat(app, s, origin_x), x_from_beat(app, e, origin_x));
+                    if (pos.x - xs).abs() <= 6.0 {
+                        LoopDrag::Edge(e)
+                    } else if (pos.x - xe).abs() <= 6.0 {
+                        LoopDrag::Edge(s)
+                    } else if pos.x > xs && pos.x < xe {
+                        LoopDrag::Move(beat_from_x(app, pos.x, origin_x) - s)
+                    } else {
+                        LoopDrag::New(b)
+                    }
+                }
+                None => LoopDrag::New(b),
+            };
+            ui.data_mut(|d| d.insert_temp(drag_id, mode));
+        }
+    }
+    if resp.dragged() {
+        let mode: Option<LoopDrag> = ui.data(|d| d.get_temp(drag_id));
+        if let (Some(mode), Some(pos)) = (mode, resp.interact_pointer_pos()) {
+            let b = beat_at(app, pos.x);
+            match mode {
+                LoopDrag::New(a) | LoopDrag::Edge(a) => app.set_loop_region(a, b),
+                LoopDrag::Move(offset) => {
+                    if let Some((s, e)) = app.loop_region {
+                        let len = e - s;
+                        let raw = beat_from_x(app, pos.x, origin_x) - offset;
+                        let start = if free { raw } else { snap_to_grid(app, raw) };
+                        let start = start.clamp(0.0, (app.project.total_beats - len).max(0.0));
+                        app.loop_region = Some((start, start + len));
+                    }
+                }
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<LoopDrag>(drag_id));
+    }
+
+    // The loop's start and end lines can be grabbed anywhere down the timeline too.
+    if let (true, Some((s, e))) = (app.loop_enabled, app.loop_region) {
+        for (which, beat) in [(0u8, s), (1u8, e)] {
+            let x = x_from_beat(app, beat, origin_x);
+            let hit = Rect::from_min_max(egui::pos2(x - 4.0, grid.min.y), egui::pos2(x + 4.0, grid.max.y));
+            let r = ui.interact(hit, ui.id().with((id, "loop_edge", which)), egui::Sense::drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+            }
+            if r.dragged() {
+                if let Some(pos) = r.interact_pointer_pos() {
+                    let b = beat_at(app, pos.x);
+                    if which == 0 {
+                        app.set_loop_region(b.min(e - 0.25), e);
+                    } else {
+                        app.set_loop_region(s, b.max(s + 0.25));
+                    }
+                }
+            }
+        }
+    }
+    if resp.clicked() {
+        if let (Some(pos), Some((s, e))) = (resp.interact_pointer_pos(), app.loop_region) {
+            let b = beat_from_x(app, pos.x, origin_x);
+            if b >= s && b <= e {
+                app.loop_enabled = !app.loop_enabled;
+            }
+        }
+    }
+
+    let painter = ui.painter();
+    painter.rect_filled(strip, 0.0, Color32::from_rgb(20, 20, 26));
+    if let Some((s, e)) = app.loop_region {
+        let r = Rect::from_min_max(
+            egui::pos2(x_from_beat(app, s, origin_x), strip.min.y),
+            egui::pos2(x_from_beat(app, e, origin_x), strip.max.y),
+        );
+        let (fill, edge) = if app.loop_enabled {
+            (Color32::from_rgb(230, 160, 50), Color32::from_rgb(255, 200, 90))
+        } else {
+            (Color32::from_rgb(80, 80, 92), Color32::from_rgb(130, 130, 145))
+        };
+        painter.rect_filled(r, 2.0, fill);
+        // Grab handles: a darker bracket at each end.
+        for (x, dir) in [(r.min.x, 1.0_f32), (r.max.x, -1.0_f32)] {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(x.min(x + dir * 5.0), strip.min.y),
+                    egui::pos2(x.max(x + dir * 5.0), strip.max.y),
+                ),
+                1.0,
+                edge,
+            );
+        }
+        if app.loop_enabled {
+            // Faint band over the tracks, with the loop's ends marked.
+            let band = Rect::from_min_max(egui::pos2(r.min.x, grid.min.y), egui::pos2(r.max.x, grid.max.y));
+            painter.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(230, 160, 50, 18));
+            for x in [r.min.x, r.max.x] {
+                painter.line_segment(
+                    [egui::pos2(x, strip.min.y), egui::pos2(x, grid.max.y)],
+                    egui::Stroke::new(1.0_f32, edge),
+                );
+            }
+        }
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+}
+
 pub fn grid_subdivision_beats(zoom: f32) -> f64 {
     if zoom >= 4.0 {
         0.125
@@ -68,7 +225,12 @@ pub fn handle_zoom_scroll(app: &mut DAWApp, ui: &Ui, hovered: bool) {
 /// playhead on screen by scrolling the enclosing horizontal `ScrollArea`.
 pub fn playhead_scrubber(app: &mut DAWApp, ui: &mut Ui, ruler: Rect, grid: Rect, id: &str) {
     let origin_x = ruler.min.x;
-    let ruler_resp = ui.interact(ruler, ui.id().with((id, "ruler")), egui::Sense::click_and_drag());
+    let (strip, ruler_rest) = (
+        Rect::from_min_max(ruler.min, egui::pos2(ruler.max.x, ruler.min.y + LOOP_STRIP_HEIGHT)),
+        Rect::from_min_max(egui::pos2(ruler.min.x, ruler.min.y + LOOP_STRIP_HEIGHT), ruler.max),
+    );
+    loop_strip(app, ui, strip, grid, id);
+    let ruler_resp = ui.interact(ruler_rest, ui.id().with((id, "ruler")), egui::Sense::click_and_drag());
 
     // Grab handles: ▼ in the ruler at the top, ▲ at the bottom of the tracks, and the line.
     const S: f32 = 8.0;
@@ -88,7 +250,8 @@ pub fn playhead_scrubber(app: &mut DAWApp, ui: &mut Ui, ruler: Rect, grid: Rect,
     }
     if ruler_resp.clicked() || active {
         if let Some(pos) = ui.ctx().pointer_interact_pos() {
-            app.set_playhead(beat_from_x(app, pos.x, origin_x));
+            let beat = playhead_target(app, ui, beat_from_x(app, pos.x, origin_x));
+            app.set_playhead(beat);
         }
     }
 

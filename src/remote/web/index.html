@@ -19,6 +19,7 @@
     <header id="bar">
       <button id="status" class="chip" aria-label="Connection status"><span class="dot"></span><span id="status-text">Connecting…</span></button>
       <button id="mode-btn" class="btn mode" aria-label="Switch between keyboard and DJ mixer">DJ</button>
+      <button id="seq-btn" class="btn mode hidden" aria-label="Switch between step sequencer and keyboard">KEYS</button>
       <button id="rec" class="btn rec keys-only" aria-label="Record"><span class="rec-dot"></span><span id="rec-text">REC</span></button>
       <select id="instrument" class="keys-only" aria-label="Instrument"></select>
       <div class="group keys-only" id="octave-group">
@@ -37,6 +38,14 @@
     <main id="stage">
       <div id="pedal" aria-label="Sustain pedal"><span>SUSTAIN</span></div>
       <div id="keys"></div>
+    </main>
+    <main id="seq">
+      <div id="seq-top">
+        <span id="seq-track" class="label"></span>
+        <button id="seq-run" class="dj-btn">RUN</button>
+        <span id="seq-hint" class="label"></span>
+      </div>
+      <div id="seq-grid"></div>
     </main>
     <main id="dj">
       <div id="dj-channels"></div>
@@ -84,5 +93,6 @@
   <div id="flash" class="hidden"></div>
   <script src="/app.js"></script>
   <script src="/dj.js"></script>
+  <script src="/seq.js"></script>
 </body>
 </html>

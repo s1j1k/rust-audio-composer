@@ -81,7 +81,7 @@ button:active { background: #343a45; }
 }
 #pedal.down { background: #23406b; color: #fff; }
 
-#keys { flex: 1; position: relative; overflow: hidden; background: #000; }
+#keys { flex: 1; position: relative; overflow: hidden; background: #000; align-self: flex-end; }
 
 .key { position: absolute; top: 0; border-radius: 0 0 6px 6px; will-change: background-color; }
 .key.white {
@@ -241,3 +241,29 @@ body.dj-mode .dj-only { display: flex !important; }
   .xf { height: 36px; }
   .xf .xcap { height: 28px; }
 }
+
+/* ---------- drum step sequencer ---------- */
+#seq { display: none; }
+body.seq-mode:not(.dj-mode) #stage { display: none; }
+body.seq-mode:not(.dj-mode) #seq {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px;
+  padding: 6px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: #18191e;
+}
+body.seq-mode #octave-group, body.seq-mode #zoom-group { display: none !important; }
+body.dj-mode #seq-btn { display: none; }
+#seq-top { flex: none; display: flex; align-items: center; gap: 10px; }
+#seq-top .dj-btn { height: 36px; padding: 0 16px; }
+#seq-run.on { background: #286e46; border-color: #3fa66a; }
+#seq-hint { color: var(--muted); font-size: 12px; }
+#seq-grid { flex: 1; min-height: 0; display: grid; grid-auto-rows: 1fr; gap: 3px; touch-action: none; }
+#seq-grid .row-label {
+  display: flex; align-items: center; padding: 0 6px; font-size: 12px; color: #c8c8d0;
+  background: #22242b; border-radius: 4px; white-space: nowrap; overflow: hidden;
+}
+#seq-grid .cell { background: #26282f; border-radius: 4px; min-height: 18px; }
+#seq-grid .cell.alt { background: #2e3038; }
+#seq-grid .cell.on {
+  background: rgb(calc(140 + 115 * var(--v, 0.7)), calc(80 + 60 * var(--v, 0.7)), 40);
+}
+#seq-grid .cell.now { outline: 2px solid #f0f0f5; outline-offset: -2px; }

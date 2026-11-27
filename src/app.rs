@@ -84,6 +84,10 @@ pub struct DAWApp {
     pub project: Project,
     pub audio: AudioEngine,
     pub audio_stream: Option<Stream>,
+    /// Name of the output device the stream is playing on ("" when none).
+    audio_device_name: Arc<Mutex<String>>,
+    /// Set when the device changes or the stream fails; the UI thread then reconnects.
+    audio_restart: Arc<std::sync::atomic::AtomicBool>,
     pub audio_engine: Arc<Mutex<AudioEngine>>,
 
     pub playing: bool,
@@ -134,6 +138,18 @@ pub struct DAWApp {
     pub write_note_length: f64,
     /// Dragged clip edges stick to the playhead when close (hold Alt to drag freely).
     pub snap_clips_to_playhead: bool,
+    /// The playhead lands on beat-grid lines when dragged or clicked (Alt = free).
+    pub snap_playhead: bool,
+    /// Quantize grid in beats (0.25 = 1/16 notes in 4/4) and strength (1 = all the way).
+    pub quantize_grid: f64,
+    pub quantize_strength: f32,
+    /// Also quantize note ends (lengths), not just starts.
+    pub quantize_ends: bool,
+    /// Transport loop: playback jumps from the end back to the start while enabled.
+    pub loop_region: Option<(f64, f64)>,
+    pub loop_enabled: bool,
+    /// Which recorded DJ move the timeline's DJ row shows and edits.
+    pub dj_row_target: crate::dj::DjTarget,
     /// Instrument Library window (sample instruments from Freesound / folders).
     pub show_library: bool,
     pub library_ui: crate::ui::library_panel::LibraryUi,
@@ -258,6 +274,8 @@ impl DAWApp {
             project: Project::default(),
             audio: AudioEngine::new(sample_rate),
             audio_stream: None,
+            audio_device_name: Arc::new(Mutex::new(String::new())),
+            audio_restart: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             audio_engine: Arc::new(Mutex::new(AudioEngine::new(sample_rate))),
 
             playing: false,
@@ -288,6 +306,13 @@ impl DAWApp {
             preview_releases: Vec::new(),
             write_note_length: 1.0,
             snap_clips_to_playhead: true,
+            snap_playhead: true,
+            quantize_grid: 0.25,
+            quantize_strength: 1.0,
+            quantize_ends: false,
+            loop_region: None,
+            loop_enabled: false,
+            dj_row_target: crate::dj::DjTarget::Crossfader,
             show_library: false,
             library_ui: Default::default(),
             clip_snapped: false,
@@ -376,9 +401,11 @@ impl DAWApp {
         };
 
         if open_audio {
-            if let Ok(stream) = app.setup_audio_stream() {
-                app.audio_stream = Some(stream);
+            match app.setup_audio_stream() {
+                Ok(stream) => app.audio_stream = Some(stream),
+                Err(e) => app.status_error = Some(format!("No sound output ({e}). Waiting for a device…")),
             }
+            app.start_audio_device_watcher();
         }
 
         app.sync_instrument_to_track();
@@ -408,26 +435,30 @@ impl DAWApp {
 }
 
 impl DAWApp {
+    /// Open the current default output device. The engine keeps its sample rate; if the
+    /// device runs at another rate (headphones at 48 kHz, speakers at 44.1 kHz), the
+    /// output is resampled on the fly, so switching devices never rebuilds the engine
+    /// (instruments, the phone remote and DJ state all stay connected).
     fn setup_audio_stream(&mut self) -> Result<Stream, Box<dyn std::error::Error>> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .expect("no output device available");
+        let device = host.default_output_device().ok_or("No sound output device found")?;
+        let device_name = device.name().unwrap_or_else(|_| "output".to_string());
         let config = device.default_output_config()?;
-        let sample_rate = config.sample_rate().0 as f32;
+        let device_rate = config.sample_rate().0 as f64;
         let channels = config.channels().max(1) as usize;
-
-        let same_rate = self
+        let engine_rate = self
             .audio_engine
             .lock()
-            .map(|e| (e.sample_rate() - sample_rate).abs() < 1.0)
-            .unwrap_or(false);
-        if !same_rate {
-            self.audio_engine = Arc::new(Mutex::new(AudioEngine::new(sample_rate)));
-            self.audio = AudioEngine::new(sample_rate);
-        }
+            .map(|e| e.sample_rate() as f64)
+            .unwrap_or(device_rate);
         let engine = self.audio_engine.clone();
 
+        // Engine samples per output frame; 1.0 = no resampling.
+        let ratio = engine_rate / device_rate;
+        let resample = (ratio - 1.0).abs() > 1e-6;
+        let (mut pos, mut prev, mut next) = (1.0_f64, 0.0_f32, 0.0_f32);
+
+        let failed = self.audio_restart.clone();
         let stream = device.build_output_stream(
             &config.config(),
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
@@ -436,7 +467,19 @@ impl DAWApp {
                         // One engine sample per *frame*, copied to every channel. Writing a
                         // new sample per channel would run the engine at 2x speed in stereo.
                         for frame in data.chunks_mut(channels) {
-                            let s = eng.next_sample();
+                            let s = if resample {
+                                // Linear interpolation between engine samples.
+                                while pos >= 1.0 {
+                                    prev = next;
+                                    next = eng.next_sample();
+                                    pos -= 1.0;
+                                }
+                                let s = prev + (next - prev) * pos as f32;
+                                pos += ratio;
+                                s
+                            } else {
+                                eng.next_sample()
+                            };
                             for out in frame.iter_mut() {
                                 *out = s;
                             }
@@ -445,12 +488,64 @@ impl DAWApp {
                     Err(_) => data.fill(0.0),
                 }
             },
-            |err| eprintln!("Audio stream error: {}", err),
+            move |err| {
+                // E.g. the device was unplugged: reconnect on the next frame.
+                eprintln!("Audio stream error: {err}");
+                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            },
             None,
         )?;
 
         stream.play()?;
+        if let Ok(mut n) = self.audio_device_name.lock() {
+            *n = device_name;
+        }
         Ok(stream)
+    }
+
+    /// Watch for the default output device changing (headphones plugged in or out, a
+    /// Bluetooth speaker connecting) and ask the UI thread to reconnect.
+    fn start_audio_device_watcher(&self) {
+        let current = self.audio_device_name.clone();
+        let restart = self.audio_restart.clone();
+        std::thread::Builder::new()
+            .name("audio-device-watch".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                let now = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+                let known = current.lock().map(|n| n.clone()).unwrap_or_default();
+                if now.as_deref().unwrap_or("") != known {
+                    restart.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+            .ok();
+    }
+
+    /// Reconnect sound output to the current default device, if asked to.
+    fn check_audio_device(&mut self) {
+        if !self.audio_restart.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        // Drop the old stream first (it may belong to a device that's gone).
+        self.audio_stream = None;
+        if let Ok(mut eng) = self.audio_engine.lock() {
+            eng.stop_all();
+        }
+        match self.setup_audio_stream() {
+            Ok(stream) => {
+                self.audio_stream = Some(stream);
+                let name = self.audio_device_name.lock().map(|n| n.clone()).unwrap_or_default();
+                self.status_error = None;
+                self.status_message = Some(format!("Sound output: {name}"));
+            }
+            Err(e) => {
+                // No device right now; the watcher retries when one appears.
+                if let Ok(mut n) = self.audio_device_name.lock() {
+                    n.clear();
+                }
+                self.status_error = Some(format!("No sound output ({e}). Waiting for a device…"));
+            }
+        }
     }
 
     pub fn migrate_tracks(&mut self) {
@@ -898,6 +993,193 @@ impl DAWApp {
         self.status_message = Some("Moved to the playhead".to_string());
     }
 
+    /// Split the selected clips (or the clip under the playhead on the selected track) at
+    /// the playhead (Ctrl+E). Loop repeats are written out first.
+    pub fn split_clips_at_playhead(&mut self) {
+        if self.clip_ops_blocked() {
+            return;
+        }
+        let at = self.project.playhead_beat;
+        let track_idx = self.current_track;
+        let mut idxs = self.selected_clip_indices();
+        if idxs.is_empty() {
+            idxs = self.clip_at_beat(track_idx, at).into_iter().collect();
+        }
+        let Some(track) = self.project.tracks.get(track_idx) else { return };
+        let targets: Vec<usize> = idxs
+            .into_iter()
+            .filter(|&i| {
+                let c = &track.clips[i];
+                at > c.start_beat + 1e-6 && at < c.timeline_end() - 1e-6
+            })
+            .collect();
+        if targets.is_empty() {
+            self.status_message = None;
+            self.status_error = Some("Put the playhead inside a clip to split it.".to_string());
+            return;
+        }
+        let mut right_ids = HashSet::new();
+        for &i in targets.iter().rev() {
+            let clip = self.project.tracks[track_idx].clips[i].clone();
+            let (left_id, right_id) = (clip.id, self.next_clip_id);
+            self.next_clip_id += 1;
+            if let Some((left, right)) = split_clip(&clip, at, left_id, right_id) {
+                let track = &mut self.project.tracks[track_idx];
+                track.clips[i] = left;
+                track.add_clip(right);
+                right_ids.insert(right_id);
+            }
+        }
+        let clips = &self.project.tracks[track_idx].clips;
+        self.selected_clip = clips.iter().position(|c| right_ids.contains(&c.id));
+        self.selected_clip_ids = right_ids;
+        self.selected_note = None;
+        self.clip_drag = None;
+        self.stop_playback_notes();
+        self.status_error = None;
+        self.status_message = Some(format!(
+            "Split {} clip{} at the playhead",
+            targets.len(),
+            if targets.len() == 1 { "" } else { "s" }
+        ));
+    }
+
+    /// Make the selected clips `bars` bars long: pads with empty space past the last note,
+    /// or trims (hides) what's beyond. With Loop on, the whole length repeats.
+    pub fn set_selected_clip_length_bars(&mut self, bars: f64) {
+        if self.clip_ops_blocked() {
+            return;
+        }
+        let bar = self.project.beats_per_bar().max(1.0);
+        let idxs = self.selected_clip_indices();
+        let mut end = 0.0_f64;
+        if let Some(track) = self.project.tracks.get_mut(self.current_track) {
+            for &i in &idxs {
+                let c = &mut track.clips[i];
+                let target = c.start_beat + bars * bar;
+                c.drag_right_edge(target);
+                end = end.max(c.timeline_end());
+            }
+        }
+        self.extend_project_to(end);
+        self.stop_playback_notes();
+        self.status_error = None;
+        self.status_message = Some(format!(
+            "Clip length: {} bar{}",
+            bars,
+            if (bars - 1.0).abs() < 1e-9 { "" } else { "s" }
+        ));
+    }
+
+    /// Snap note starts (and optionally ends) in the selected clips to the quantize grid.
+    pub fn quantize_selected_clips(&mut self) {
+        if self.clip_ops_blocked() {
+            return;
+        }
+        let idxs = self.selected_clip_indices();
+        if idxs.is_empty() {
+            self.status_message = None;
+            self.status_error = Some("Select a clip to quantize.".to_string());
+            return;
+        }
+        let (grid, strength, ends) = (self.quantize_grid, self.quantize_strength as f64, self.quantize_ends);
+        let mut moved = 0;
+        if let Some(track) = self.project.tracks.get_mut(self.current_track) {
+            for &i in &idxs {
+                moved += quantize_clip(&mut track.clips[i], grid, strength, ends);
+            }
+        }
+        self.selected_note = None;
+        self.stop_playback_notes();
+        self.status_error = None;
+        self.status_message = Some(format!(
+            "Quantized to {} ({moved} notes moved)",
+            quantize_label(grid)
+        ));
+    }
+
+    /// Turn the transport loop on or off (Ctrl+L). With no loop set yet, loops the
+    /// selected clips, or else the bar under the playhead and the three after it.
+    pub fn toggle_loop(&mut self) {
+        if self.loop_enabled {
+            self.loop_enabled = false;
+            self.status_message = Some("Loop off".to_string());
+            return;
+        }
+        if self.loop_region.is_none() {
+            let idxs = self.selected_clip_indices();
+            let region = self.project.tracks.get(self.current_track).and_then(|t| {
+                let start = idxs.iter().map(|&i| t.clips[i].start_beat).reduce(f64::min)?;
+                let end = idxs.iter().map(|&i| t.clips[i].timeline_end()).reduce(f64::max)?;
+                Some((start, end))
+            });
+            let bar = self.project.beats_per_bar().max(1.0);
+            let region = region.unwrap_or_else(|| {
+                let start = (self.project.playhead_beat / bar).floor() * bar;
+                (start, (start + 4.0 * bar).min(self.project.total_beats))
+            });
+            self.loop_region = Some(region);
+        }
+        self.loop_enabled = true;
+        if let Some((a, b)) = self.loop_region {
+            self.status_message = Some(format!("Looping beats {:.1}–{:.1}", a + 1.0, b + 1.0));
+        }
+    }
+
+    /// Set the loop to `a..b` (either order) and switch it on.
+    pub fn set_loop_region(&mut self, a: f64, b: f64) {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let start = start.max(0.0);
+        let end = end.min(self.project.total_beats);
+        if end - start >= 0.25 {
+            self.loop_region = Some((start, end));
+            self.loop_enabled = true;
+        }
+    }
+
+    /// The step sequencer for phones: the selected drum track's pattern for the current
+    /// bar (the same draft the desktop sequencer shows).
+    pub fn seq_remote_snapshot(&mut self) -> crate::remote::SeqSnapshot {
+        let track_idx = self.current_track;
+        let Some(track) = self.project.tracks.get(track_idx) else {
+            return Default::default();
+        };
+        if !track.is_drum() {
+            return Default::default();
+        }
+        let name = track.name.clone();
+        if self.sequencer_draft_track != Some(track_idx) {
+            self.refresh_sequencer_draft();
+        }
+        let steps = SEQUENCER_STEPS;
+        let bpb = self.project.beats_per_bar().max(1.0);
+        let drums = DrumKind::all();
+        let mut cells = Vec::with_capacity(drums.len() * steps as usize);
+        for &d in drums {
+            for s in 0..steps {
+                let v = self.sequencer_draft_hit(d, s).unwrap_or(0.0);
+                cells.push(if v > 0.0 { ((v * 100.0).round() as u8).max(1) } else { 0 });
+            }
+        }
+        let step = if self.sequencer_running {
+            ((self.sequencer_loop_beat / bpb) * steps as f64).floor().clamp(0.0, (steps - 1) as f64) as i16
+        } else if self.playing {
+            (((self.project.playhead_beat / bpb) * steps as f64).floor() as i64 % steps as i64) as i16
+        } else {
+            -1
+        };
+        crate::remote::SeqSnapshot {
+            on: true,
+            track: name,
+            rows: drums.iter().map(|d| d.label().to_string()).collect(),
+            steps,
+            cells,
+            step,
+            running: self.sequencer_running,
+            recording: self.recording,
+        }
+    }
+
     /// Make sure the song is at least `end_beat` long (rounded up to a whole bar).
     fn extend_project_to(&mut self, end_beat: f64) {
         if end_beat > self.project.total_beats {
@@ -1087,17 +1369,12 @@ impl DAWApp {
         else {
             return;
         };
-        let rel_now = beat - clip.start_beat;
-        if rel_now > 0.0 {
+        let rel_now = clip.rel(beat);
+        if rel_now > clip.visible_content_end() {
+            // Grow (a bar at a time) so the take stays visible as it's recorded.
             let bar = 4.0_f64;
             let needed = (rel_now / bar).ceil() * bar;
-            if needed > clip.source_length {
-                clip.source_length = needed;
-                clip.content_length = needed;
-                if !clip.loop_enabled {
-                    clip.loop_end_beat = clip.start_beat + clip.visible_length();
-                }
-            }
+            clip.reveal(clip.trim_start, needed);
         }
         for (pitch, (ti, ci, rel_start)) in held {
             if ti != track_idx || ci != clip_idx {
@@ -1212,8 +1489,8 @@ impl DAWApp {
                         .get(track_idx)
                         .and_then(|t| t.clips.get(clip_idx))
                     {
-                        let rel = (beat - clip.start_beat).max(0.0);
-                        let abs = clip.start_beat + rel;
+                        let rel = clip.rel(beat).max(0.0);
+                        let abs = clip.origin() + rel;
                         self.add_note_to_clip_relative(track_idx, clip_idx, pitch, rel, 0.125, vel);
                         // It is already sounding live; playback must not fire it again.
                         self.playback_events_done
@@ -1237,7 +1514,7 @@ impl DAWApp {
             // While the transport rolls, the playhead is the truth (matches the live view).
             if self.playing {
                 if let Some(clip) = self.project.tracks.get(track_idx).and_then(|t| t.clips.get(clip_idx)) {
-                    let by_playhead = self.project.playhead_beat - (clip.start_beat + rel_start);
+                    let by_playhead = self.project.playhead_beat - (clip.origin() + rel_start);
                     if by_playhead > 0.0 {
                         duration = by_playhead.clamp(0.125, 64.0);
                     }
@@ -1309,13 +1586,11 @@ impl DAWApp {
             .get(track_idx)
             .and_then(|t| t.clips.get(clip_idx))
         {
-            let rel = start_beat - clip.start_beat;
+            let rel = clip.rel(start_beat);
             self.add_note_to_clip_relative(track_idx, clip_idx, pitch, rel, duration, velocity);
             if let Some(clip) = self.project.tracks[track_idx].clips.get_mut(clip_idx) {
-                // Grow a plain clip over the new note (looping clips keep their loop).
-                if !clip.loop_enabled {
-                    clip.loop_end_beat = clip.start_beat + clip.visible_length();
-                }
+                // Make sure the new note is inside the visible window.
+                clip.reveal(rel, rel + duration);
             }
             self.extend_project_to(start_beat + duration);
         }
@@ -1521,6 +1796,22 @@ impl DAWApp {
                     i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
                 )
             });
+            let (split, quantize, loop_toggle) = ctx.input_mut(|i| {
+                (
+                    i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E)),
+                    i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::U)),
+                    i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::L)),
+                )
+            });
+            if split {
+                self.split_clips_at_playhead();
+            }
+            if quantize {
+                self.quantize_selected_clips();
+            }
+            if loop_toggle {
+                self.toggle_loop();
+            }
             if undo {
                 self.undo();
             }
@@ -1620,7 +1911,16 @@ impl DAWApp {
             // A hand is on the platter: the playhead goes where it's pushed.
             return;
         }
+        let before = self.project.playhead_beat;
         self.project.playhead_beat += dt * self.project.beats_per_second();
+        // Transport loop: crossing the loop end jumps back to its start (keeping the
+        // overshoot, so timing stays even). Not while recording a take.
+        if let (true, false, Some((start, end))) = (self.loop_enabled, self.recording, self.loop_region) {
+            if before < end && self.project.playhead_beat >= end && end - start > 1e-3 {
+                self.project.playhead_beat = start + (self.project.playhead_beat - end) % (end - start);
+                self.stop_playback_notes();
+            }
+        }
         if self.project.playhead_beat >= self.project.total_beats {
             self.project.playhead_beat = 0.0;
             self.stop_playback_notes();
@@ -1670,7 +1970,7 @@ impl DAWApp {
                             }
                             self.playback_events_done.insert(event_key);
                             if !is_drum {
-                                let end = trigger_beat + note.duration_beats;
+                                let end = trigger_beat + clip.note_play_length(note, trigger_beat);
                                 let slot = self
                                     .playback_notes_active
                                     .entry((track_idx, note.pitch))
@@ -2436,7 +2736,7 @@ impl DAWApp {
                 - track
                     .clips
                     .get(clip_idx)
-                    .map(|c| c.start_beat)
+                    .map(|c| c.origin())
                     .unwrap_or(beat);
             if let Some(pos) = Self::find_drum_in_clip(track, clip_idx, pitch, rel) {
                 if let Some(clip) = track.clips.get_mut(clip_idx) {
@@ -2502,9 +2802,11 @@ impl DAWApp {
                 .get_mut(track_idx)
                 .and_then(|t| t.clips.get_mut(clip_idx))
             {
-                let rel_start = (s - clip.start_beat).max(0.0);
-                let rel_end = (e - clip.start_beat).max(rel_start + 0.25);
+                let origin = clip.origin();
+                let rel_start = (s - origin).max(0.0);
+                let rel_end = (e - origin).max(rel_start + 0.25);
                 clip.trim_start = rel_start;
+                clip.start_beat = origin + rel_start;
                 clip.trim_end = (clip.source_length - rel_end).max(0.0);
                 clip.content_length = clip.source_length;
                 clip.loop_enabled = true;
@@ -2586,6 +2888,7 @@ impl eframe::App for DAWApp {
             // First frame: whatever start-up migration did isn't an unsaved change.
             self.saved_snapshot = self.project.clone();
         }
+        self.check_audio_device();
         self.history_tick(ctx);
         self.release_due_previews();
         crate::ui::menu_bar::handle_file_shortcuts(self, ctx);
@@ -2907,6 +3210,7 @@ impl DAWApp {
             .filter(|(_, id)| self.instrument_fits_track(self.current_track, id))
             .collect();
         let current = self.current_instrument_name();
+        let seq_snapshot = self.seq_remote_snapshot();
         if let Some(server) = &self.remote {
             server.set_instruments(
                 choices
@@ -2926,6 +3230,7 @@ impl DAWApp {
             };
             server.set_record_state(state, beats);
             server.set_dj_state(self.dj_remote_snapshot());
+            server.set_seq_state(seq_snapshot);
             let levels: Vec<f32> = (0..crate::model::DJ_CHANNELS)
                 .map(|ch| {
                     self.project
@@ -2994,6 +3299,24 @@ impl DAWApp {
                         self.toggle_playback();
                     }
                 }
+                RemoteEvent::SeqToggle { row, step } => {
+                    let track_idx = self.current_track;
+                    let on_drums = self.project.tracks.get(track_idx).map(|t| t.is_drum()).unwrap_or(false);
+                    if let (true, Some(&drum)) = (on_drums, DrumKind::all().get(row as usize)) {
+                        if step < SEQUENCER_STEPS {
+                            if self.sequencer_draft_track != Some(track_idx) {
+                                self.refresh_sequencer_draft();
+                            }
+                            let bpb = self.project.beats_per_bar();
+                            self.toggle_drum_step(track_idx, drum, step, bpb, SEQUENCER_STEPS, false);
+                        }
+                    }
+                }
+                RemoteEvent::SeqRun(on) => {
+                    if on != self.sequencer_running {
+                        self.toggle_sequencer_run();
+                    }
+                }
                 RemoteEvent::MixRecord(on) => {
                     if on {
                         self.start_mix_recording();
@@ -3011,10 +3334,83 @@ impl DAWApp {
 pub fn clip_spans(clip: &NoteClip, total_beats: f64, out: &mut Vec<(f64, f64, u8)>) {
     for note in &clip.notes {
         for t in clip.note_trigger_times(note, total_beats) {
-            out.push((t, t + note.duration_beats, note.pitch));
+            out.push((t, t + clip.note_play_length(note, t), note.pitch));
         }
     }
 }
+
+/// Cut `clip` at song beat `at` into two clips. Nothing is deleted: both halves keep
+/// all the notes and the cut is just where each one's visible window ends / starts, so
+/// dragging an edge back out recovers the other part. A looping clip has its repeats
+/// written out first. None if `at` isn't inside the clip.
+pub fn split_clip(clip: &NoteClip, at: f64, left_id: u64, right_id: u64) -> Option<(NoteClip, NoteClip)> {
+    if at <= clip.start_beat + 1e-6 || at >= clip.timeline_end() - 1e-6 {
+        return None;
+    }
+    let flat = if clip.loop_enabled {
+        // Same notes at the same times, without the loop.
+        let mut m = merge_clips(clip.id, std::slice::from_ref(clip), 1.0);
+        m.name = clip.name.clone();
+        m
+    } else {
+        clip.clone()
+    };
+    let origin = flat.origin();
+    let cut = at - origin;
+    let mut left = flat.clone();
+    left.id = left_id;
+    left.drag_right_edge(at);
+    let mut right = flat;
+    right.id = right_id;
+    right.drag_left_edge(origin, at);
+    debug_assert!((right.trim_start - cut).abs() < 1e-6 || cut < 0.0);
+    Some((left, right))
+}
+
+/// Move note starts toward the nearest multiple of `grid` (song beats) by `strength`
+/// (0..1), and optionally note ends too. Returns how many notes moved.
+pub fn quantize_clip(clip: &mut NoteClip, grid: f64, strength: f64, ends: bool) -> usize {
+    if grid <= 0.0 {
+        return 0;
+    }
+    let s = strength.clamp(0.0, 1.0);
+    let origin = clip.origin();
+    let snap = |abs: f64| abs + ((abs / grid).round() * grid - abs) * s;
+    let mut moved = 0;
+    for n in &mut clip.notes {
+        let abs_start = origin + n.start_beat;
+        let abs_end = abs_start + n.duration_beats;
+        let new_start = snap(abs_start).max(origin);
+        let new_end = if ends { snap(abs_end) } else { new_start + n.duration_beats };
+        if (new_start - abs_start).abs() > 1e-6 || (new_end - abs_end).abs() > 1e-6 {
+            moved += 1;
+        }
+        n.start_beat = new_start - origin;
+        n.duration_beats = (new_end - new_start).max(if ends { grid * 0.5 } else { 0.03 });
+    }
+    clip.notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat).then(a.pitch.cmp(&b.pitch)));
+    clip.recompute_bounds();
+    moved
+}
+
+/// Musical name of a quantize grid size in beats (4/4: 1 beat = a quarter note).
+pub fn quantize_label(grid: f64) -> String {
+    QUANTIZE_GRIDS
+        .iter()
+        .find(|(g, _)| (g - grid).abs() < 1e-6)
+        .map(|(_, l)| l.to_string())
+        .unwrap_or_else(|| format!("{grid} beats"))
+}
+
+/// Quantize choices: (grid in beats, label).
+pub const QUANTIZE_GRIDS: &[(f64, &str)] = &[
+    (1.0, "1/4"),
+    (0.5, "1/8"),
+    (1.0 / 3.0, "1/8 triplet"),
+    (0.25, "1/16"),
+    (1.0 / 6.0, "1/16 triplet"),
+    (0.125, "1/32"),
+];
 
 /// One clip holding every note `clips` would play, at the same times. Loop repeats are
 /// written out as notes and gaps between clips are kept as rests. The clip runs from the
@@ -3033,6 +3429,7 @@ pub fn merge_clips(id: u64, clips: &[NoteClip], bar: f64) -> NoteClip {
             for t in clip.note_trigger_times(note, f64::INFINITY) {
                 let mut n = note.clone();
                 n.start_beat = t - start;
+                n.duration_beats = clip.note_play_length(note, t);
                 merged.notes.push(n);
             }
         }
@@ -3087,6 +3484,61 @@ mod clip_merge_tests {
         let got: Vec<f64> = m.notes.iter().map(|n| n.start_beat).collect();
         assert_eq!(got, vec![0.0, 4.0, 9.0]);
         assert_eq!(m.visible_length(), 12.0);
+    }
+
+    /// (pitch, beat, length actually played) for everything a clip plays.
+    fn plays(c: &NoteClip) -> Vec<(u8, f64, f64)> {
+        let mut v: Vec<(u8, f64, f64)> = c
+            .notes
+            .iter()
+            .flat_map(|n| {
+                c.note_trigger_times(n, 1000.0)
+                    .into_iter()
+                    .map(move |t| (n.pitch, t, c.note_play_length(n, t)))
+            })
+            .collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v
+    }
+
+    #[test]
+    fn split_hides_rather_than_deletes() {
+        let mut c = clip(1, 4.0, &[(60, 0.0), (62, 1.5), (64, 3.0)]);
+        c.notes[1].duration_beats = 2.0; // 62 runs from beat 5.5 to 7.5
+        let (l, mut r) = super::split_clip(&c, 6.0, 1, 2).unwrap();
+        assert_eq!((l.start_beat, l.visible_length()), (4.0, 2.0));
+        assert_eq!((r.start_beat, r.visible_length()), (6.0, 2.0));
+        // Left plays 60 and 62 (cut off at the split); right plays 64 at its real time.
+        assert_eq!(plays(&l), vec![(60, 4.0, 1.0), (62, 5.5, 0.5)]);
+        assert_eq!(plays(&r), vec![(64, 7.0, 1.0)]);
+        // Every note is still in both halves: drag the right half's left edge back out.
+        assert_eq!(r.notes.len(), 3);
+        let origin = r.origin();
+        r.drag_left_edge(origin, 4.0);
+        assert_eq!(plays(&r).len(), 3);
+        assert!(super::split_clip(&c, 4.0, 1, 2).is_none());
+    }
+
+    #[test]
+    fn split_writes_out_loops() {
+        let mut c = clip(1, 0.0, &[(60, 0.0)]);
+        c.loop_enabled = true;
+        c.loop_end_beat = 12.0; // three passes of a 4-beat clip
+        let (l, r) = super::split_clip(&c, 6.0, 1, 2).unwrap();
+        assert_eq!(plays(&l).iter().map(|p| p.1).collect::<Vec<_>>(), vec![0.0, 4.0]);
+        assert_eq!(plays(&r).iter().map(|p| p.1).collect::<Vec<_>>(), vec![8.0]);
+        assert!(!l.loop_enabled && !r.loop_enabled);
+    }
+
+    #[test]
+    fn quantize_moves_starts_to_the_grid_by_strength() {
+        let mut c = clip(1, 4.0, &[(60, 0.1), (62, 0.9)]);
+        let moved = super::quantize_clip(&mut c, 0.5, 1.0, false);
+        assert_eq!(moved, 2);
+        assert_eq!(c.notes.iter().map(|n| n.start_beat).collect::<Vec<_>>(), vec![0.0, 1.0]);
+        let mut h = clip(1, 0.0, &[(60, 0.2)]);
+        super::quantize_clip(&mut h, 1.0, 0.5, false);
+        assert!((h.notes[0].start_beat - 0.1).abs() < 1e-9);
     }
 
     #[test]

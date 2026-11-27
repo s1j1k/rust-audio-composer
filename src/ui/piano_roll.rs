@@ -161,6 +161,7 @@ pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
     }
 
     show_zoom_controls(app, ui, "piano_roll_zoom");
+    quantize_toolbar(app, ui);
     ui.label(
         egui::RichText::new(
             "Click the grid to write a note (it takes the length of the last note you resized) · click the ruler to move the playhead · scroll to move up/down · Ctrl+scroll to zoom",
@@ -295,7 +296,8 @@ fn draw_grid_ruler(app: &mut DAWApp, ui: &mut Ui, grid_width: f32, total_beats: 
     }
     if resp.clicked() || resp.dragged() {
         if let Some(pos) = resp.interact_pointer_pos() {
-            app.set_playhead(beat_from_x(app, pos.x, rect.min.x));
+            let beat = grid::playhead_target(app, ui, beat_from_x(app, pos.x, rect.min.x));
+            app.set_playhead(beat);
         }
     }
 }
@@ -340,7 +342,7 @@ fn handle_note_drag(app: &mut DAWApp, ui: &mut Ui, is_drum: bool) {
         .tracks
         .get(track_idx)
         .and_then(|t| t.clips.get(drag.clip_index))
-        .map(|c| c.start_beat)
+        .map(|c| c.origin())
         .unwrap_or(0.0);
 
     if let Some(track) = app.project.tracks.get_mut(track_idx) {
@@ -366,6 +368,10 @@ fn handle_note_drag(app: &mut DAWApp, ui: &mut Ui, is_drum: bool) {
         }
         if let Some(clip) = track.clips.get_mut(drag.clip_index) {
             clip.recompute_bounds();
+            if let Some(n) = clip.notes.get(drag.note_index) {
+                let (a, b) = (n.start_beat, n.end_beat());
+                clip.reveal(a, b);
+            }
         }
     }
 }
@@ -730,7 +736,7 @@ fn draw_drum_grid(
                         color = color.gamma_multiply(1.35);
                     }
 
-                    let abs_start = clip.start_beat + note.start_beat;
+                    let abs_start = clip.origin() + note.start_beat;
                     let x = x_from_beat(app, abs_start, rect.min.x);
                     let w = (note.duration_beats as f32 * bw).max(8.0);
                     let y = rect.min.y + row as f32 * DRUM_ROW_HEIGHT + 2.0;
@@ -769,7 +775,7 @@ fn draw_drum_grid(
                                 clip_index: clip_idx,
                                 note_index: note_idx,
                                 mode: NoteDragMode::Move,
-                                grab_beat: abs_beat - (clip.start_beat + note.start_beat),
+                                grab_beat: abs_beat - (clip.origin() + note.start_beat),
                                 grab_pitch: note.pitch as i32,
                             });
                         }
@@ -807,8 +813,8 @@ fn draw_section_overlay(
         let clip_idx = app.selected_clip.unwrap_or(0);
         if let Some(track) = app.project.tracks.get(app.current_track) {
             if let Some(clip) = track.clips.get(clip_idx) {
-                let rel_s = s - clip.start_beat;
-                let rel_e = e - clip.start_beat;
+                let rel_s = s - clip.origin();
+                let rel_e = e - clip.origin();
                 let indices = clip.notes_in_visible_range(rel_s, rel_e);
                 let mut origins = std::collections::HashMap::new();
                 for &idx in &indices {
@@ -866,11 +872,17 @@ fn draw_melodic_notes(
             if row >= visible_rows {
                 continue;
             }
+            let abs_start = clip.origin() + note.start_beat;
             if !clip.note_is_visible(note) {
+                // Trimmed off: shown faintly (drag the clip's edge out to bring it back).
+                let row = roll_high.saturating_sub(note.pitch) as f32;
+                let r = Rect::from_min_size(
+                    egui::pos2(x_from_beat(app, abs_start, rect.min.x), rect.min.y + row * PIANO_ROW_HEIGHT + 1.0),
+                    Vec2::new((note.duration_beats as f32 * bw).max(6.0), PIANO_ROW_HEIGHT - 2.0),
+                );
+                painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 104)));
                 continue;
             }
-
-            let abs_start = clip.start_beat + note.start_beat;
 
             let mut color = Color32::from_rgb(track_color[0], track_color[1], track_color[2]);
             if selected == Some((clip_idx, note_idx))
@@ -951,7 +963,7 @@ fn draw_melodic_notes(
                         clip_index: clip_idx,
                         note_index: note_idx,
                         mode: NoteDragMode::Move,
-                        grab_beat: abs_beat - (clip.start_beat + note.start_beat),
+                        grab_beat: abs_beat - (clip.origin() + note.start_beat),
                         grab_pitch: note.pitch as i32,
                     });
                 }
@@ -1057,7 +1069,8 @@ fn draw_playhead(
 
     if ph_response.dragged() || ph_response.clicked() {
         if let Some(pos) = ph_response.interact_pointer_pos() {
-            app.set_playhead(beat_from_x(app, pos.x, rect.min.x));
+            let beat = grid::playhead_target(app, ui, beat_from_x(app, pos.x, rect.min.x));
+            app.set_playhead(beat);
         }
     }
 
@@ -1190,4 +1203,35 @@ fn draw_chord_names(app: &DAWApp, ui: &Ui, painter: &egui::Painter, rect: Rect, 
             response.clone().on_hover_text_at_pointer(text);
         }
     }
+}
+
+/// Quantize controls for the selected clip(s): grid, strength, lengths.
+fn quantize_toolbar(app: &mut DAWApp, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label("Quantize:");
+        egui::ComboBox::from_id_salt("quantize_grid")
+            .width(90.0)
+            .selected_text(crate::app::quantize_label(app.quantize_grid))
+            .show_ui(ui, |ui| {
+                for &(g, label) in crate::app::QUANTIZE_GRIDS {
+                    ui.selectable_value(&mut app.quantize_grid, g, label);
+                }
+            });
+        ui.add(
+            egui::Slider::new(&mut app.quantize_strength, 0.1..=1.0)
+                .text("strength")
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+        )
+        .on_hover_text("100% puts notes exactly on the grid; lower keeps some of your timing feel");
+        ui.checkbox(&mut app.quantize_ends, "lengths too");
+        let n = app.selected_clip_indices().len();
+        if ui
+            .add_enabled(n > 0, egui::Button::new("Quantize"))
+            .on_hover_text("Snap the notes in the selected clip(s) to the grid (Ctrl+U)")
+            .on_disabled_hover_text("Select a clip in the timeline first")
+            .clicked()
+        {
+            app.quantize_selected_clips();
+        }
+    });
 }

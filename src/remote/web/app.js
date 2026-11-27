@@ -96,6 +96,9 @@ function connect() {
       case 'dj':
         if (typeof applyDj === 'function') applyDj(m);
         break;
+      case 'seq':
+        if (typeof applySeq === 'function') applySeq(m);
+        break;
       case 'meters':
         if (typeof applyMeters === 'function') applyMeters(m);
         break;
@@ -184,6 +187,7 @@ $('rec').addEventListener('click', () => {
 
 // ---------- keyboard geometry ----------
 let keys = [];      // { note, black, x, w, h, el }
+const KEY_LENGTH_RATIO = 6; // white key length : width, close to a real piano
 let whiteW = 56;
 let blackH = 0;
 let keysRect = null;
@@ -203,6 +207,15 @@ function buildKeys() {
     whites = Math.max(5, Math.round(width / settings.keyW));
   }
   whiteW = width / whites;
+  // Keep piano proportions: a real white key is about 6x as long as it is wide. On a
+  // large screen held sideways, full height made keys far too tall, so cap the height
+  // and sit the keys at the bottom (the space above stays empty).
+  const stageEl = host.parentElement;
+  const cs = getComputedStyle(stageEl);
+  const avail = stageEl.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const keyH = Math.min(avail, Math.max(140, whiteW * KEY_LENGTH_RATIO));
+  host.style.height = keyH + 'px';
+  keysRect = host.getBoundingClientRect();
   blackH = keysRect.height * 0.62;
   const blackW = whiteW * 0.6;
   keys = [];

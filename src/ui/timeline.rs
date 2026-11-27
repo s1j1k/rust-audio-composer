@@ -1,4 +1,5 @@
 use crate::app::{ClipDragMode, ClipDragState, DAWApp};
+use crate::dj::DjTarget;
 use crate::ui::constants::{TRACK_HEADER_WIDTH, TRACK_ROW_HEIGHT};
 use crate::ui::grid::{
     beat_from_x, beat_width, draw_beat_grid_lines, draw_song_sections, draw_time_ruler,
@@ -14,6 +15,8 @@ use egui_phosphor::regular as ph;
 const CLIP_HANDLE_WIDTH: f32 = 8.0;
 /// Height of an open automation lane under a track.
 const LANE_HEIGHT: f32 = 66.0;
+/// Height of the DJ mix row (recorded DJ moves) under the tracks.
+const DJ_ROW_HEIGHT: f32 = 72.0;
 /// Lane points snap to this fraction of a beat.
 const LANE_SNAP: f64 = 1.0 / 16.0;
 
@@ -40,8 +43,18 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
     );
     ui.horizontal(|ui| {
         show_zoom_controls(app, ui, "timeline_zoom");
-        ui.checkbox(&mut app.snap_clips_to_playhead, "Snap to playhead")
+        ui.checkbox(&mut app.snap_playhead, "Snap playhead to beats")
+            .on_hover_text("Clicking or dragging the playhead lands on the nearest grid line. Hold Alt for free placement.");
+        ui.checkbox(&mut app.snap_clips_to_playhead, "Snap clips to playhead")
             .on_hover_text("Dragged clip edges stick to the playhead when close. Hold Alt to drag freely.");
+        ui.separator();
+        if ui
+            .button(format!("{} Split at playhead", ph::SCISSORS))
+            .on_hover_text("Cut the selected clip (or the clip under the playhead) in two (Ctrl+E). Nothing is lost: drag either half's edge back out to recover the rest.")
+            .clicked()
+        {
+            app.split_clips_at_playhead();
+        }
     });
     show_song_sections_panel(app, ui);
     ui.add_space(4.0);
@@ -51,10 +64,13 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
     let grid_width = total_beats * bw;
     let track_count = app.project.tracks.len();
     let rows = row_layout(app);
-    let total_height = rows
+    let tracks_height = rows
         .last()
         .map(|&(top, lane)| top + TRACK_ROW_HEIGHT + if lane { LANE_HEIGHT } else { 0.0 })
         .unwrap_or(0.0);
+    // Recorded DJ moves get a row of their own under the tracks.
+    let dj_row = show_dj_row(app);
+    let total_height = tracks_height + if dj_row { DJ_ROW_HEIGHT } else { 0.0 };
     let body_height = RULER_HEIGHT + total_height;
 
     ui.horizontal_top(|ui| {
@@ -71,6 +87,22 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                 0.0,
                 Color32::from_rgb(28, 28, 34),
             );
+            // Always-visible "+" for adding tracks, in the corner above the track names.
+            let plus_rect = Rect::from_min_size(corner.min + Vec2::new(4.0, 1.0), Vec2::new(TRACK_HEADER_WIDTH - 8.0, RULER_HEIGHT - 2.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(plus_rect), |ui| {
+                ui.menu_button(egui::RichText::new("+ Add track").small(), |ui| {
+                    if ui.button("Melodic track").on_hover_text("Piano, bass, synths, sample instruments…").clicked() {
+                        app.add_new_track(false);
+                        ui.close_menu();
+                    }
+                    if ui.button("Drum track").on_hover_text("Drum kit with the step sequencer").clicked() {
+                        app.add_new_track(true);
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text("Add a melodic or drum track");
+            });
             for i in 0..track_count {
                 let (top, lane) = rows[i];
                 let row_rect = Rect::from_min_size(
@@ -85,6 +117,13 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                     );
                     draw_lane_header(app, ui, lane_rect, i);
                 }
+            }
+            if dj_row {
+                let r = Rect::from_min_size(
+                    egui::pos2(left_rect.min.x, left_rect.min.y + RULER_HEIGHT + tracks_height),
+                    Vec2::new(TRACK_HEADER_WIDTH, DJ_ROW_HEIGHT),
+                );
+                draw_dj_row_header(app, ui, r);
             }
         }
 
@@ -163,7 +202,8 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                     if row_response.clicked() {
                         if let Some(pos) = row_response.interact_pointer_pos() {
                             app.select_track(i);
-                            app.set_playhead(beat_from_x(app, pos.x, grid_rect.min.x));
+                            let beat = crate::ui::grid::playhead_target(app, ui, beat_from_x(app, pos.x, grid_rect.min.x));
+                            app.set_playhead(beat);
                         }
                     }
 
@@ -176,6 +216,14 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                             egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 25)),
                         );
                     }
+                }
+
+                if dj_row {
+                    let r = Rect::from_min_size(
+                        egui::pos2(grid_rect.min.x, grid_rect.min.y + tracks_height),
+                        Vec2::new(content_width, DJ_ROW_HEIGHT),
+                    );
+                    draw_dj_row(app, ui, &painter, r, grid_rect.min.x);
                 }
 
                 playhead_scrubber(app, ui, ruler_rect, grid_rect, "timeline_playhead");
@@ -779,6 +827,11 @@ pub fn handle_clip_drag(app: &mut DAWApp, ui: &mut Ui, grid_origin_x: f32) {
     let snap_on = app.snap_clips_to_playhead && !ui.input(|i| i.modifiers.alt);
     let reach = 10.0 / beat_width(app).max(1.0) as f64;
     let near = |b: f64| snap_on && (b - playhead).abs() <= reach;
+    // Otherwise edges and moves land on grid lines (so a clip can be padded to exactly
+    // 4 bars, say); Alt drags freely.
+    let free = ui.input(|i| i.modifiers.alt);
+    let g = crate::ui::grid::grid_subdivision_beats(app.timeline_zoom);
+    let gs = |b: f64| if free { b } else { ((b / g).round() * g).max(0.0) };
     let mut snapped = false;
 
     if let Some(clip) = app
@@ -797,30 +850,38 @@ pub fn handle_clip_drag(app: &mut DAWApp, ui: &mut Ui, grid_origin_x: f32) {
                 } else if near(new_start + len) && playhead - len >= 0.0 {
                     new_start = playhead - len;
                     snapped = true;
+                } else {
+                    new_start = gs(new_start);
                 }
                 let delta = new_start - clip.start_beat;
                 clip.offset_on_timeline(delta);
             }
             ClipDragMode::TrimStart => {
-                let rel = (beat - clip.start_beat).max(0.0);
-                clip.set_trim_start(rel.min(clip.source_length - clip.trim_end - 0.25));
+                // The notes stay put; the left edge moves over them (hiding or revealing).
+                let beat = if near(beat) {
+                    snapped = true;
+                    playhead
+                } else {
+                    gs(beat)
+                };
+                let origin = drag.orig_start - drag.orig_trim_start;
+                clip.drag_left_edge(origin, beat);
             }
             ClipDragMode::TrimEnd => {
                 let beat = if near(beat) {
                     snapped = true;
                     playhead
                 } else {
-                    beat
+                    gs(beat)
                 };
-                let rel_end = (beat - clip.start_beat).max(clip.trim_start + 0.25);
-                clip.set_trim_end((clip.source_length - rel_end).max(0.0));
+                clip.drag_right_edge(beat);
             }
             ClipDragMode::ExtendLoop => {
                 let beat = if near(beat) {
                     snapped = true;
                     playhead
                 } else {
-                    beat
+                    gs(beat)
                 };
                 clip.loop_enabled = true;
                 clip.set_loop_end(beat.max(clip.start_beat + clip.visible_length()));
@@ -859,6 +920,36 @@ fn clip_context_menu(app: &mut DAWApp, ui: &mut Ui, track_index: usize, clip_idx
     }
     if ui.button(format!("Move {what} to playhead")).clicked() {
         app.move_selected_clips_to_playhead();
+        ui.close_menu();
+    }
+    ui.menu_button("Length", |ui| {
+        for bars in [1u32, 2, 4, 8, 16] {
+            let label = if bars == 1 { "1 bar".to_string() } else { format!("{bars} bars") };
+            if ui
+                .button(label)
+                .on_hover_text("Pad out (or trim) the selected clips to this length; turn on Loop to repeat it")
+                .clicked()
+            {
+                app.set_selected_clip_length_bars(bars as f64);
+                ui.close_menu();
+            }
+        }
+    });
+    if ui.button("Split at playhead  (Ctrl+E)").clicked() {
+        app.split_clips_at_playhead();
+        ui.close_menu();
+    }
+    if ui
+        .button(format!("Quantize to {}  (Ctrl+U)", crate::app::quantize_label(app.quantize_grid)))
+        .clicked()
+    {
+        app.quantize_selected_clips();
+        ui.close_menu();
+    }
+    if ui.button("Loop these clips").on_hover_text("Set the transport loop around the selection and turn it on").clicked() {
+        app.loop_region = None;
+        app.loop_enabled = false;
+        app.toggle_loop();
         ui.close_menu();
     }
     if ui
@@ -924,8 +1015,7 @@ fn draw_lane_header(app: &mut DAWApp, ui: &mut Ui, rect: Rect, index: usize) {
     });
 }
 
-/// An automation lane: the curve over time for one parameter. Click to add a point,
-/// drag to move it, double- or right-click to delete it.
+/// An automation lane under a track: the curve over time for one parameter.
 fn draw_lane(
     app: &mut DAWApp,
     ui: &mut Ui,
@@ -935,21 +1025,100 @@ fn draw_lane(
     origin_x: f32,
 ) {
     let Some(param) = app.project.tracks[index].lane_view else { return };
-    let color = {
-        let c = app.project.tracks[index].color;
-        Color32::from_rgb(c[0], c[1], c[2])
+    let c = app.project.tracks[index].color;
+    draw_target_lane(
+        app,
+        ui,
+        painter,
+        rect,
+        DjTarget::Track(index, param),
+        origin_x,
+        Color32::from_rgb(c[0], c[1], c[2]),
+    );
+}
+
+/// Range, neutral value and name of what a lane automates.
+fn lane_spec(t: DjTarget) -> (f32, f32, bool, f32, String) {
+    match t {
+        DjTarget::Track(_, p) => {
+            let (lo, hi) = p.range();
+            (lo, hi, p.bipolar() || p == FxParam::Volume, p.neutral(), p.label().to_string())
+        }
+        DjTarget::Crossfader => (-1.0, 1.0, true, 0.0, "Crossfader".to_string()),
+    }
+}
+
+fn lane_points(app: &DAWApp, t: DjTarget) -> Vec<(f64, f32)> {
+    let lane = match t {
+        DjTarget::Track(i, p) => app.project.tracks.get(i).and_then(|tr| tr.lane(p)),
+        DjTarget::Crossfader => Some(&app.project.dj.crossfader_lane),
     };
+    lane.map(|l| l.points.iter().map(|p| (p.beat, p.value)).collect()).unwrap_or_default()
+}
+
+fn lane_mut(app: &mut DAWApp, t: DjTarget) -> &mut crate::model::automation::AutomationLane {
+    match t {
+        DjTarget::Track(i, p) => app.project.tracks[i].lane_mut(p),
+        DjTarget::Crossfader => &mut app.project.dj.crossfader_lane,
+    }
+}
+
+fn lane_static(app: &DAWApp, t: DjTarget) -> f32 {
+    match t {
+        DjTarget::Track(i, p) => app.project.tracks[i].static_value(p),
+        DjTarget::Crossfader => app.project.dj.crossfader,
+    }
+}
+
+fn lane_value_at(app: &DAWApp, t: DjTarget, beat: f64) -> f32 {
+    match t {
+        DjTarget::Track(i, p) => app.project.tracks[i].value_at(p, beat),
+        DjTarget::Crossfader => app.project.dj.crossfader_at(beat),
+    }
+}
+
+fn lane_describe(t: DjTarget, v: f32) -> String {
+    match t {
+        DjTarget::Track(_, p) => p.describe(v),
+        DjTarget::Crossfader => {
+            if v < -0.95 {
+                "all A".to_string()
+            } else if v > 0.95 {
+                "all B".to_string()
+            } else if v.abs() < 0.05 {
+                "centre".to_string()
+            } else if v < 0.0 {
+                format!("{:.0}% toward A", -v * 100.0)
+            } else {
+                format!("{:.0}% toward B", v * 100.0)
+            }
+        }
+    }
+}
+
+/// An automation curve for any DJ target (a track effect or the crossfader). Click to
+/// add a point, drag to move it, double- or right-click to delete it.
+fn draw_target_lane(
+    app: &mut DAWApp,
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    target: DjTarget,
+    origin_x: f32,
+    color: Color32,
+) {
+    let (lo, hi, bipolar, neutral, label) = lane_spec(target);
+    let clamp = |v: f32| v.clamp(lo, hi);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(26, 27, 32));
     painter.line_segment(
         [rect.left_top(), rect.right_top()],
         egui::Stroke::new(1.0, Color32::from_rgb(50, 52, 60)),
     );
-    let (lo, hi) = param.range();
     let area = rect.shrink2(Vec2::new(0.0, 6.0));
     let y_for = |v: f32| area.max.y - (v - lo) / (hi - lo) * area.height();
-    let v_for = |y: f32| param.clamp(lo + (area.max.y - y) / area.height() * (hi - lo));
-    if param.bipolar() || param == FxParam::Volume {
-        let y = y_for(param.neutral());
+    let v_for = |y: f32| clamp(lo + (area.max.y - y) / area.height() * (hi - lo));
+    if bipolar {
+        let y = y_for(neutral);
         painter.extend(egui::Shape::dashed_line(
             &[egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)],
             egui::Stroke::new(1.0, Color32::from_rgb(60, 62, 72)),
@@ -958,16 +1127,13 @@ fn draw_lane(
         ));
     }
 
-    let points: Vec<(f64, f32)> = app.project.tracks[index]
-        .lane(param)
-        .map(|l| l.points.iter().map(|p| (p.beat, p.value)).collect())
-        .unwrap_or_default();
+    let points = lane_points(app, target);
     let bw = beat_width(app);
     let pos_of = |b: f64, v: f32| egui::pos2(origin_x + b as f32 * bw, y_for(v));
     let beat_at = |x: f32| ((x - origin_x) / bw).max(0.0) as f64;
 
     if points.is_empty() {
-        let v = app.project.tracks[index].static_value(param);
+        let v = lane_static(app, target);
         painter.line_segment(
             [egui::pos2(rect.min.x, y_for(v)), egui::pos2(rect.max.x, y_for(v))],
             egui::Stroke::new(1.0, Color32::from_rgb(110, 112, 124)),
@@ -976,9 +1142,8 @@ fn draw_lane(
             egui::pos2(rect.min.x + 8.0, rect.min.y + 6.0),
             egui::Align2::LEFT_TOP,
             format!(
-                "{} — fixed at {}. Click to add points, or arm WRITE in DJ mode and turn the knob while playing.",
-                param.label(),
-                param.describe(v)
+                "{label}: fixed at {}. Click to add points, or arm WRITE in DJ mode and move the control while playing.",
+                lane_describe(target, v)
             ),
             theme::font(theme::FONT_SM),
             Color32::from_rgb(140, 142, 154),
@@ -988,7 +1153,6 @@ fn draw_lane(
         let mut line = vec![egui::pos2(rect.min.x, y_for(points[0].1))];
         line.extend(points.iter().map(|&(b, v)| pos_of(b, v)));
         line.push(egui::pos2(rect.max.x, y_for(points[points.len() - 1].1)));
-        // Filled area under the curve (opaque, darker) for readability.
         for pair in line.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if b.x - a.x < 0.5 {
@@ -1004,7 +1168,7 @@ fn draw_lane(
     }
 
     // Interaction.
-    let id = ui.id().with(("lane", index));
+    let id = ui.id().with(("lane", target));
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     let near = |p: egui::Pos2| -> Option<usize> {
@@ -1025,16 +1189,14 @@ fn draw_lane(
         if let Some(p) = pointer {
             dragging = Some(match near(p) {
                 Some(i) => i,
-                None => app.project.tracks[index]
-                    .lane_mut(param)
-                    .set_point(snap(beat_at(p.x)), v_for(p.y)),
+                None => lane_mut(app, target).set_point(snap(beat_at(p.x)), v_for(p.y)),
             });
         }
     }
     if resp.dragged() {
         if let (Some(i), Some(p)) = (dragging, pointer) {
             let beat = snap(beat_at(p.x));
-            app.project.tracks[index].lane_mut(param).move_point(i, beat, v_for(p.y));
+            lane_mut(app, target).move_point(i, beat, v_for(p.y));
         }
     }
     if resp.drag_stopped() {
@@ -1045,39 +1207,135 @@ fn draw_lane(
     let delete = resp.double_clicked() || resp.secondary_clicked();
     if delete {
         if let Some(i) = hovered_point {
-            let lane = app.project.tracks[index].lane_mut(param);
+            let lane = lane_mut(app, target);
             lane.remove_point(i);
             if lane.is_empty() {
-                app.project.tracks[index].clear_lane(param);
+                if let DjTarget::Track(ti, param) = target {
+                    app.project.tracks[ti].clear_lane(param);
+                }
             }
         }
     } else if resp.clicked() && hovered_point.is_none() {
         if let Some(p) = pointer {
-            app.project.tracks[index]
-                .lane_mut(param)
-                .set_point(snap(beat_at(p.x)), v_for(p.y));
+            lane_mut(app, target).set_point(snap(beat_at(p.x)), v_for(p.y));
         }
     }
 
     // Points (drawn after edits so they track the cursor this frame).
-    if let Some(lane) = app.project.tracks[index].lane(param) {
-        for (i, p) in lane.points.iter().enumerate() {
-            let hot = hovered_point == Some(i) || dragging == Some(i);
-            let c = pos_of(p.beat, p.value);
-            painter.circle_filled(c, if hot { 5.5 } else { 3.5 }, if hot { Color32::WHITE } else { color });
-            painter.circle_stroke(c, if hot { 5.5 } else { 3.5 }, egui::Stroke::new(1.0, Color32::from_rgb(16, 16, 20)));
-        }
+    for (i, (b, v)) in lane_points(app, target).into_iter().enumerate() {
+        let hot = hovered_point == Some(i) || dragging == Some(i);
+        let c = pos_of(b, v);
+        painter.circle_filled(c, if hot { 5.5 } else { 3.5 }, if hot { Color32::WHITE } else { color });
+        painter.circle_stroke(c, if hot { 5.5 } else { 3.5 }, egui::Stroke::new(1.0, Color32::from_rgb(16, 16, 20)));
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(if hovered_point.is_some() { CursorIcon::Grab } else { CursorIcon::Crosshair });
         if let Some(p) = pointer {
             let beat = beat_at(p.x);
             resp.on_hover_text(format!(
-                "{} at beat {:.2}: {}\nClick = add point · drag = move · double/right-click = delete",
-                param.label(),
-                beat,
-                param.describe(app.project.tracks[index].value_at(param, beat))
+                "{label} at beat {:.2}: {}\nClick = add point · drag = move · double/right-click = delete",
+                beat + 1.0,
+                lane_describe(target, lane_value_at(app, target, beat))
             ));
+        }
+    }
+}
+
+/// Every recorded DJ move in the project, for the DJ row's picker: the crossfader plus
+/// each track parameter that has automation.
+fn dj_targets(app: &DAWApp) -> Vec<(DjTarget, String, bool)> {
+    let mut out = vec![(
+        DjTarget::Crossfader,
+        "Crossfader".to_string(),
+        !app.project.dj.crossfader_lane.is_empty(),
+    )];
+    for (i, t) in app.project.tracks.iter().enumerate() {
+        for &p in FxParam::all() {
+            if t.lane(p).map(|l| !l.is_empty()).unwrap_or(false) {
+                out.push((DjTarget::Track(i, p), format!("{} · {}", t.name, p.label()), true));
+            }
+        }
+    }
+    out
+}
+
+/// The DJ row is shown once there are recorded DJ moves, or while DJ mode is open.
+pub fn show_dj_row(app: &DAWApp) -> bool {
+    app.show_dj_panel
+        || !app.project.dj.crossfader_lane.is_empty()
+        || app.project.tracks.iter().any(|t| t.has_automation())
+}
+
+/// Header of the DJ row: what's recorded, and which lane to show and edit.
+fn draw_dj_row_header(app: &mut DAWApp, ui: &mut Ui, rect: Rect) {
+    ui.painter_at(rect).rect_filled(rect, 0.0, Color32::from_rgb(30, 26, 36));
+    let targets = dj_targets(app);
+    if !targets.iter().any(|(t, _, _)| *t == app.dj_row_target) {
+        app.dj_row_target = DjTarget::Crossfader;
+    }
+    let recorded = targets.iter().filter(|t| t.2).count();
+    let inner = rect.shrink2(Vec2::new(8.0, 6.0));
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+        ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} DJ mix", ph::VINYL_RECORD)).strong());
+            ui.label(
+                egui::RichText::new(if recorded == 1 { "1 lane".to_string() } else { format!("{recorded} lanes") })
+                    .small()
+                    .color(Color32::GRAY),
+            );
+        });
+        let current = targets
+            .iter()
+            .find(|(t, _, _)| *t == app.dj_row_target)
+            .map(|(_, l, _)| l.clone())
+            .unwrap_or_default();
+        let mut choice = app.dj_row_target;
+        egui::ComboBox::from_id_salt("dj_row_target")
+            .width(TRACK_HEADER_WIDTH - 20.0)
+            .selected_text(egui::RichText::new(current).small())
+            .show_ui(ui, |ui| {
+                for (t, label, has) in &targets {
+                    let text = if *has { format!("{label} ●") } else { label.clone() };
+                    ui.selectable_value(&mut choice, *t, text);
+                }
+            });
+        app.dj_row_target = choice;
+        let has = targets.iter().any(|(t, _, h)| *t == app.dj_row_target && *h);
+        if ui
+            .add_enabled(has, egui::Button::new(egui::RichText::new(format!("{} Clear", ph::TRASH)).small()))
+            .on_hover_text("Remove the recorded moves on this lane")
+            .clicked()
+        {
+            app.dj_clear_automation(app.dj_row_target);
+        }
+    });
+}
+
+/// The DJ row's lane: the selected recorded move as an editable curve, with small marks
+/// along the top wherever any other lane changes.
+fn draw_dj_row(app: &mut DAWApp, ui: &mut Ui, painter: &egui::Painter, rect: Rect, origin_x: f32) {
+    let target = app.dj_row_target;
+    draw_target_lane(app, ui, painter, rect, target, origin_x, Color32::from_rgb(230, 160, 50));
+    let bw = beat_width(app);
+    for (t, _, has) in dj_targets(app) {
+        if !has || t == target {
+            continue;
+        }
+        let color = match t {
+            DjTarget::Track(i, _) => {
+                let c = app.project.tracks[i].color;
+                Color32::from_rgb(c[0], c[1], c[2])
+            }
+            DjTarget::Crossfader => Color32::from_rgb(230, 160, 50),
+        };
+        for (b, _) in lane_points(app, t) {
+            let x = origin_x + b as f32 * bw;
+            painter.line_segment(
+                [egui::pos2(x, rect.min.y + 1.0), egui::pos2(x, rect.min.y + 6.0)],
+                egui::Stroke::new(1.5_f32, color),
+            );
         }
     }
 }

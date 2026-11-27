@@ -9,7 +9,8 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
-const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+const EXPORT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
 
 /// Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S / Ctrl+E.
 pub fn handle_file_shortcuts(app: &mut DAWApp, ctx: &Context) {
@@ -121,6 +122,15 @@ fn edit_menu(app: &mut DAWApp, ui: &mut Ui) {
     if item(ui, "Duplicate clips", Some(&d), selected > 0) {
         app.duplicate_selected_clips();
     }
+    let e = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+    let u = KeyboardShortcut::new(Modifiers::COMMAND, Key::U);
+    if item(ui, "Split clip at playhead", Some(&e), true) {
+        app.split_clips_at_playhead();
+    }
+    let q = format!("Quantize clips to {}", crate::app::quantize_label(app.quantize_grid));
+    if item(ui, &q, Some(&u), selected > 0) {
+        app.quantize_selected_clips();
+    }
     if item(ui, "Move clips to playhead", None, selected > 0) {
         app.move_selected_clips_to_playhead();
     }
@@ -132,6 +142,13 @@ fn edit_menu(app: &mut DAWApp, ui: &mut Ui) {
     }
     if item(ui, "Select all clips on track", None, true) {
         app.select_all_clips();
+    }
+    ui.separator();
+    if item(ui, "Add melodic track", None, true) {
+        app.add_new_track(false);
+    }
+    if item(ui, "Add drum track", None, true) {
+        app.add_new_track(true);
     }
 }
 

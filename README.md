@@ -74,6 +74,8 @@ What you get:
 
 Why local Wi-Fi instead of the internet? Same-room Wi-Fi is a few milliseconds. A round trip through a cloud server is typically 20–80 ms and jittery, and stops working when the internet does.
 
+**Headphones and speakers:** sound follows your computer's default output. Plug headphones in or out, or connect a Bluetooth speaker, and ChorDAW switches over within about a second, no restart needed.
+
 ## Features
 
 ### Instruments for beat-making
@@ -122,6 +124,8 @@ Open **View → Instrument library**, or **Browse more instruments…** under th
 5. **💾 Save to library.** Custom instruments appear in every instrument picker, including on your phone. **Remix** reloads one into the designer.
 
 It runs entirely on your computer.
+
+**On drum tracks** the phone/iPad shows a **16-step drum sequencer** instead of the keyboard (the same pattern as the desktop sequencer): tap steps on and off, **RUN** loops the bar, and **KEYS / STEPS** flips back to the keyboard. Keys keep real-piano proportions (about 6:1), so on an iPad held sideways they don't stretch the whole height of the screen.
 
 ### Virtual Piano
 - Opens in the **bottom panel** (🎹 Piano, or the *Virtual piano* tab next to Piano roll / Step sequencer); **Pop out** for a separate window, close it to dock it back
@@ -174,6 +178,12 @@ Click the icon at the left of a track's header to pick one of 44 icons (keys, gu
 
 **Timeline (top)**, one row per track:
 - Click a row to select that track
+- **Snap playhead to beats:** clicking or dragging the playhead lands on the nearest grid line (the grid follows the zoom). Hold Alt for free placement, or untick it above the timeline
+- **Trim without losing notes:** drag either edge of a clip in. The notes stay where they are and the hidden ones show faintly in the piano roll; drag the edge back out and they play again. Notes that cross an edge are cut off there
+- **Pad a clip out:** drag the right edge past the last note to add empty space (edges snap to the grid; Alt = free), or right-click → **Length** → 1/2/4/8/16 bars, or type the length in Track Controls. Turn on Loop and the whole padded length repeats
+- **Split** the selected clip (or the one under the playhead) at the playhead: the **Split at playhead** button above the timeline, **Ctrl+E**, the right-click menu, Track Controls or Edit. Nothing is deleted: both halves keep every note, so dragging the right half's left edge back out recovers the first part. Looped clips are written out first
+- **Quantize** the selected clips with **Ctrl+U**, the right-click menu, Edit, or the Quantize row above the piano roll: pick the grid (1/4 to 1/32, including triplets), the strength (100% = exactly on the grid) and whether note lengths snap too
+- **Loop a section:** drag in the strip along the top of the timeline ruler to choose it; drag its ends (the brackets, or the loop's edge lines anywhere down the timeline) to change the start and end, or type them in the **from / to** boxes next to the transport's Loop button; drag the middle to move it, and click it (or the transport's **Loop** button, or **Ctrl+L**) to turn looping on or off. Playback, including DJ mode, keeps cycling over it. Right-click clips → **Loop these clips** loops the selection
 - **Snap to playhead:** dragged clips (and their trim and loop handles) stick to the playhead when they get close; hold Alt to drag freely, or untick "Snap to playhead". Right-click a clip → **Move to playhead** jumps the selection there
 - **Move the playhead** by dragging the red ▼ handle in the ruler, the ▲ handle at the bottom, or the line itself (or click the ruler)
 - Each clip ("bubble") shows a **mini piano roll** of its notes; looped repeats are drawn as dimmer copies
@@ -194,7 +204,8 @@ Click the icon at the left of a track's header to pick one of 44 icons (keys, gu
 
 ### Multi-Track, Transport, Composition
 - Unlimited tracks; per-track volume, mute, instrument
-- **Add tracks** with **+ Melodic track / + Drum track** just below the last track in the timeline
+- **Add tracks** with **+ Add track** in the timeline's top-left corner (or Edit → Add melodic / drum track)
+- **DJ mix row:** once you've recorded DJ moves (WRITE in DJ mode), they get a row of their own under the tracks, saved with the project. Pick which move to show (the crossfader or any track effect), edit its curve (click to add a point, drag, double-click to delete) or clear it; small marks show where the other lanes change
 - **Delete a track** from Track Controls or by right-clicking its name in the timeline (a track with notes asks first)
 - **Undo / Redo** with the transport buttons, **Ctrl+Z** and **Ctrl+Y** (or Ctrl+Shift+Z). Every edit is undoable: notes, clips, recordings (a whole take is one step), tracks, instruments, mixer settings and tempo. Moving the playhead isn't an edit
 - **Clips:** Ctrl+click or Shift+click bubbles to select several. **Ctrl+C / Ctrl+V** copy and paste at the playhead, **Ctrl+D** duplicates right after, **Delete** (or Backspace) removes the selected clips, and **Merge** combines the selection into one clip (gaps and loop repeats included) that you can then loop as a whole. All of these are also in the bubble's right-click menu and in Track Controls
@@ -207,7 +218,7 @@ Click the icon at the left of a track's header to pick one of 44 icons (keys, gu
 
 ### Save, Open & Export (File menu)
 - **New project** (Ctrl+N), **Open project…** (Ctrl+O), **Save** (Ctrl+S, saves back to the same file), **Save as…** (Ctrl+Shift+S). Projects are `.rac.json` files and include your custom instruments
-- **Export WAV…** (Ctrl+E) renders the full composition
+- **Export WAV…** (Ctrl+Shift+E) renders the full composition
 - The window title shows the song name with `*` when there are unsaved changes; New and Open ask before discarding them
 - **Edit** has undo/redo and the clip actions, **View** shows or hides each panel, **Help** opens the guide. Messages appear in the status bar at the bottom
 

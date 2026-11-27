@@ -118,11 +118,27 @@ pub fn show_track_panel(app: &mut DAWApp, ui: &mut Ui) {
                 }
             });
         }
+        let bpb = app.project.beats_per_bar().max(1.0);
+        let mut split_requested = false;
         if let (Some(clip_idx), true) = (app.selected_clip, selected.len() <= 1) {
             if let Some(clip) = app.project.tracks[i].clips.get_mut(clip_idx) {
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut clip.name);
+                });
+                // Length in bars: drag or type to pad the clip out (or trim it).
+                let bar = bpb;
+                let mut bars = clip.visible_length() / bar;
+                ui.horizontal(|ui| {
+                    ui.label("Length:");
+                    if ui
+                        .add(egui::DragValue::new(&mut bars).speed(0.05).range(0.25..=64.0).max_decimals(2).suffix(" bars"))
+                        .on_hover_text("Pad the clip out with empty space (or trim it). Hidden notes come back if you lengthen it again.")
+                        .changed()
+                    {
+                        let target = clip.start_beat + (bars * 4.0).round() / 4.0 * bar;
+                        clip.drag_right_edge(target);
+                    }
                 });
                 let mut loop_on = clip.loop_enabled;
                 if ui.checkbox(&mut loop_on, "↻ Loop clip").changed() {
@@ -158,11 +174,21 @@ pub fn show_track_panel(app: &mut DAWApp, ui: &mut Ui) {
                 if app.section_range.is_some() && ui.button("Use section as clip loop").clicked() {
                     app.set_clip_loop_from_section(i, clip_idx);
                 }
+                if ui
+                    .button("Split at playhead")
+                    .on_hover_text("Ctrl+E. Both halves keep every note; drag an edge out to recover the rest.")
+                    .clicked()
+                {
+                    split_requested = true;
+                }
                 if ui.button("Delete clip").clicked() {
                     app.project.tracks[i].remove_clip(clip_idx);
                     app.selected_clip = None;
                     app.selected_note = None;
                 }
+            }
+            if split_requested {
+                app.split_clips_at_playhead();
             }
         } else {
             ui.label(

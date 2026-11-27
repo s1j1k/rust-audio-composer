@@ -40,6 +40,30 @@ pub fn show_transport(app: &mut DAWApp, ui: &mut Ui) {
         }
         ui.separator();
 
+        if ui
+            .selectable_label(app.loop_enabled, format!("{} Loop", egui_phosphor::regular::REPEAT))
+            .on_hover_text("Loop playback over a section (Ctrl+L). Drag in the strip at the top of the timeline ruler, or its ends, to choose it.")
+            .clicked()
+        {
+            app.toggle_loop();
+        }
+        if let (true, Some((mut a, mut b))) = (app.loop_enabled, app.loop_region) {
+            // Start / end as beat numbers (1 = the first beat), editable by dragging or typing.
+            let total = app.project.total_beats;
+            let (mut a1, mut b1) = (a + 1.0, b + 1.0);
+            let ra = ui
+                .add(egui::DragValue::new(&mut a1).speed(0.25).range(1.0..=total).max_decimals(2).prefix("from "))
+                .on_hover_text("Loop start (beat)");
+            let rb = ui
+                .add(egui::DragValue::new(&mut b1).speed(0.25).range(1.25..=total + 1.0).max_decimals(2).prefix("to "))
+                .on_hover_text("Loop end (beat)");
+            if ra.changed() || rb.changed() {
+                a = a1 - 1.0;
+                b = b1 - 1.0;
+                app.set_loop_region(a.min(b - 0.25), b.max(a + 0.25));
+            }
+        }
+
         if let Some(left) = app.count_in_beats_left() {
             let label = egui::RichText::new(format!("Count-in {left}…  (cancel)"))
                 .color(egui::Color32::WHITE)

@@ -50,6 +50,28 @@ pub enum ClientMsg {
     Play { on: bool },
     /// Start / stop recording a live mixdown on the desktop.
     MixRec { on: bool },
+    /// Step sequencer (drum tracks): toggle a step. `row` indexes `SeqSnapshot::rows`.
+    SeqTog { row: u8, step: u8 },
+    /// Step sequencer: run / pause its loop.
+    SeqRun { on: bool },
+}
+
+/// The drum step sequencer as the phone sees it (sent when it changes).
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
+pub struct SeqSnapshot {
+    /// The selected track is a drum track (otherwise the phone hides the grid).
+    pub on: bool,
+    pub track: String,
+    /// Drum names, top to bottom.
+    pub rows: Vec<String>,
+    pub steps: u8,
+    /// Row-major velocities 0..100 (0 = no hit), `rows.len() * steps` long.
+    pub cells: Vec<u8>,
+    /// Step being played, or -1.
+    pub step: i16,
+    pub running: bool,
+    /// Steps are only written to the timeline while recording.
+    pub recording: bool,
 }
 
 /// One DJ mixer channel as the phone sees it.
@@ -138,6 +160,8 @@ pub enum ServerMsg {
     Dj(DjSnapshot),
     /// VU meters: post-fader peak per DJ channel (4) and the master, linear 0..1+.
     Meters { l: Vec<f32>, m: f32 },
+    /// Drum step sequencer state.
+    Seq(SeqSnapshot),
 }
 
 impl ServerMsg {
@@ -218,6 +242,17 @@ mod tests {
         assert_eq!(m, ClientMsg::Rec { on: true });
         let json = ServerMsg::Rec { state: "count".into(), beats: 3 }.to_json();
         assert_eq!(json, r#"{"t":"rec","state":"count","beats":3}"#);
+    }
+
+    #[test]
+    fn sequencer_messages() {
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"seq_tog","row":2,"step":7}"#).unwrap();
+        assert_eq!(m, ClientMsg::SeqTog { row: 2, step: 7 });
+        let m: ClientMsg = serde_json::from_str(r#"{"t":"seq_run","on":true}"#).unwrap();
+        assert_eq!(m, ClientMsg::SeqRun { on: true });
+        let snap = SeqSnapshot { on: true, steps: 16, step: -1, ..Default::default() };
+        let json = ServerMsg::Seq(snap).to_json();
+        assert!(json.starts_with(r#"{"t":"seq","on":true"#), "{json}");
     }
 
     #[test]
