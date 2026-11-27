@@ -12,6 +12,7 @@ pub mod grid;
 pub mod library_panel;
 pub mod menu_bar;
 pub mod instrument_designer;
+pub mod waveform_editor;
 mod remote_panel;
 mod piano;
 mod piano_roll;

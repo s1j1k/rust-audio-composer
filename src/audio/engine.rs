@@ -388,8 +388,14 @@ pub fn trigger_note(
             synth.note_on(pitch, velocity, params);
         }
         other => {
-            let mut params = profiles
-                .get(&other.label())
+            let profile = profiles.get(&other.label());
+            if let Some(p) = profile {
+                if let Some(sample) = &p.sample {
+                    synth.sample_note_on(pitch, velocity, sample, p.params.release, track_filter);
+                    return;
+                }
+            }
+            let mut params = profile
                 .map(|p| p.params.clone())
                 .unwrap_or_else(|| fallback.clone());
             if let Some(preset) = params.preset {
