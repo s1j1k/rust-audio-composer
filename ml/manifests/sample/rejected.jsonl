@@ -1,0 +1,14 @@
+{"source_id": "nsynth-test/keyboard_acoustic_004-105-025", "stage": "segment", "start_s": 0.0, "reason": "unpitched/polyphonic (voiced 0.00)"}
+{"source_id": "nsynth-test/organ_electronic_007-019-050", "stage": "segment", "start_s": 0.003, "reason": "unpitched/polyphonic (voiced 0.34)"}
+{"source_id": "nsynth-test/bass_synthetic_009-018-050", "stage": "segment", "start_s": 0.005, "reason": "unpitched/polyphonic (voiced 0.60)"}
+{"source_id": "nsynth-test/bass_synthetic_098-044-100", "stage": "segment", "start_s": 0.001, "reason": "unpitched/polyphonic (voiced 0.18)"}
+{"source_id": "nsynth-test/bass_synthetic_098-036-050", "stage": "segment", "start_s": 0.001, "reason": "unpitched/polyphonic (voiced 0.19)"}
+{"source_id": "nsynth-test/bass_synthetic_134-104-075", "stage": "segment", "start_s": 0.004, "reason": "unpitched/polyphonic (voiced 0.00)"}
+{"source_id": "nsynth-test/bass_synthetic_134-106-100", "stage": "segment", "start_s": 0.004, "reason": "unpitched/polyphonic (voiced 0.00)"}
+{"source_id": "nsynth-test/string_acoustic_014-031-127", "stage": "segment", "start_s": 0.0, "reason": "unstable f0 (40 cents)"}
+{"source_id": "nsynth-test/reed_acoustic_023-082-025", "stage": "segment", "start_s": 0.0, "reason": "unstable f0 (150 cents)"}
+{"source_id": "nsynth-test/bass_synthetic_098-038-050", "stage": "segment", "start_s": 0.001, "reason": "unpitched/polyphonic (voiced 0.20)"}
+{"source_id": "nsynth-test/brass_acoustic_046-084-100", "stage": "segment", "start_s": 0.0, "reason": "unpitched/polyphonic (voiced 0.04)"}
+{"source_id": "nsynth-test/bass_synthetic_134-107-100", "stage": "segment", "start_s": 0.004, "reason": "unpitched/polyphonic (voiced 0.00)"}
+{"source_id": "nsynth-test/mallet_acoustic_056-048-127", "stage": "segment", "start_s": 0.0, "reason": "unstable f0 (75 cents)"}
+{"source_id": "nsynth-test/bass_electronic_027-022-050", "stage": "segment", "start_s": 0.0, "reason": "unpitched/polyphonic (voiced 0.00)"}
