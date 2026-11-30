@@ -286,9 +286,13 @@ pub fn playhead_scrubber(app: &mut DAWApp, ui: &mut Ui, ruler: Rect, grid: Rect,
     if app.playing && !active {
         let view = ui.clip_rect();
         if x > view.max.x - 30.0 || x < view.min.x {
-            ui.scroll_to_rect(
-                Rect::from_min_size(egui::pos2(x - 40.0, grid.min.y), egui::vec2(1.0, 1.0)),
-                Some(egui::Align::Min),
+            // Follow horizontally only. scroll_to_rect also scrolled the enclosing vertical
+            // ScrollArea to the grid top, pushing the bar-number ruler out of view.
+            // Not animated: the playhead stays off-screen during an animation and the
+            // deltas would pile up.
+            ui.scroll_with_delta_animation(
+                egui::vec2(view.min.x + 40.0 - x, 0.0),
+                egui::style::ScrollAnimation::none(),
             );
         }
     }

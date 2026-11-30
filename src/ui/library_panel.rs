@@ -284,6 +284,8 @@ fn mine_tab(app: &mut DAWApp, ui: &mut Ui) {
                         z.credit.title, z.credit.author, z.credit.license
                     ));
                     if resp.clicked() {
+                        // Load first: otherwise the first click plays the fallback piano.
+                        app.ensure_library_loaded(&inst.name);
                         if let Ok(mut eng) = app.audio_engine.lock() {
                             eng.play_note_for_instrument(z.midi, 0.8, &InstrumentId::Sampled(inst.name.clone()), 1.0);
                         }

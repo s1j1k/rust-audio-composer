@@ -115,6 +115,12 @@ pub struct DAWApp {
     pub dj: crate::dj::DjState,
     pub show_options: bool,
     pub show_user_guide: bool,
+    /// The bottom panel (piano roll / sequencer / keyboard / DJ) is folded down to a
+    /// slim bar so the timeline gets the whole window.
+    pub bottom_collapsed: bool,
+    /// Page the step-through user guide is on.
+    pub guide_page: usize,
+    guide_marked_seen: bool,
 
     pub ui_font: UiFontFamily,
     pub ui_hints_expanded: bool,
@@ -145,6 +151,8 @@ pub struct DAWApp {
     pub quantize_strength: f32,
     /// Also quantize note ends (lengths), not just starts.
     pub quantize_ends: bool,
+    /// Target length for "Stretch to N bars" on clips.
+    pub stretch_bars: f64,
     /// Transport loop: playback jumps from the end back to the start while enabled.
     pub loop_region: Option<(f64, f64)>,
     pub loop_enabled: bool,
@@ -208,6 +216,10 @@ pub struct DAWApp {
     /// transport's beat field clamps it), so when recording near the start the playhead
     /// waits at 0 until the virtual pre-roll position reaches it.
     count_in_started: Instant,
+    /// Click on every beat while the transport plays (accent on the bar's first beat).
+    pub metronome: bool,
+    /// Last beat the metronome clicked on, so each beat clicks once.
+    metronome_last_beat: Option<i64>,
     pub section_range: Option<(f64, f64)>,
     pub section_select_drag: Option<f64>,
     pub section_drag: Option<(f64, f64)>,
@@ -240,6 +252,9 @@ pub struct DAWApp {
     pub sequencer_draft: Vec<(DrumKind, u8, f32)>,
     pub sequencer_draft_bar_start: f64,
     pub sequencer_draft_track: Option<usize>,
+    /// Unsaved step-sequencer drafts of drum tracks you switched away from, by track
+    /// index (bar start, steps). Restored when you come back; never written to the file.
+    sequencer_stash: HashMap<usize, (f64, Vec<(DrumKind, u8, f32)>)>,
     pub sequencer_running: bool,
     pub sequencer_loop_beat: f64,
     pub sequencer_preview_step: u8,
@@ -293,7 +308,11 @@ impl DAWApp {
             show_dj_panel: false,
             dj: Default::default(),
             show_options: false,
-            show_user_guide: false,
+            // First launch: open the guide once, then remember it was shown.
+            show_user_guide: !crate::library::guide_seen(),
+            bottom_collapsed: false,
+            guide_page: 0,
+            guide_marked_seen: false,
 
             ui_font: UiFontFamily::default(),
             ui_hints_expanded: false,
@@ -310,6 +329,7 @@ impl DAWApp {
             quantize_grid: 0.25,
             quantize_strength: 1.0,
             quantize_ends: false,
+            stretch_bars: 4.0,
             loop_region: None,
             loop_enabled: false,
             dj_row_target: crate::dj::DjTarget::Crossfader,
@@ -356,6 +376,8 @@ impl DAWApp {
             count_in_target: None,
             count_in_last_click: -1,
             count_in_started: Instant::now(),
+            metronome: false,
+            metronome_last_beat: None,
             section_range: None,
             section_select_drag: None,
             section_drag: None,
@@ -385,6 +407,7 @@ impl DAWApp {
             sequencer_draft: Vec::new(),
             sequencer_draft_bar_start: 0.0,
             sequencer_draft_track: None,
+            sequencer_stash: HashMap::new(),
             sequencer_running: false,
             sequencer_loop_beat: 0.0,
             sequencer_preview_step: u8::MAX,
@@ -942,6 +965,8 @@ impl DAWApp {
             self.sequencer_draft_track = None;
             self.sequencer_draft.clear();
         }
+        let len = self.project.tracks.len();
+        self.sequencer_stash.retain(|&t, _| t < len);
         if self.current_track >= self.project.tracks.len() {
             self.current_track = self.project.tracks.len().saturating_sub(1);
         }
@@ -1069,6 +1094,55 @@ impl DAWApp {
             bars,
             if (bars - 1.0).abs() < 1e-9 { "" } else { "s" }
         ));
+    }
+
+    /// Play the selected clips `speed` times as fast (2.0 = double speed, 0.5 = half).
+    pub fn set_selected_clips_speed(&mut self, speed: f64) {
+        if self.clip_ops_blocked() || speed <= 0.0 {
+            return;
+        }
+        if self.scale_selected_clips(|_| 1.0 / speed) {
+            self.status_message = Some(format!("Clip speed ×{}", (speed * 100.0).round() / 100.0));
+        }
+    }
+
+    /// Stretch or squeeze the selected clips so each one's visible window is exactly
+    /// `bars` long, e.g. to line a take played without the metronome up with the song.
+    pub fn stretch_selected_clips_to_bars(&mut self, bars: f64) {
+        if self.clip_ops_blocked() || bars <= 0.0 {
+            return;
+        }
+        let target = bars * self.project.beats_per_bar().max(1.0);
+        if self.scale_selected_clips(|c| target / c.visible_length()) {
+            self.status_message = Some(format!(
+                "Stretched to {bars} bar{}",
+                if (bars - 1.0).abs() < 1e-9 { "" } else { "s" }
+            ));
+        }
+    }
+
+    /// Time-scale each selected clip by `factor(clip)`. False if nothing is selected.
+    fn scale_selected_clips(&mut self, factor: impl Fn(&NoteClip) -> f64) -> bool {
+        let idxs = self.selected_clip_indices();
+        if idxs.is_empty() {
+            self.status_message = None;
+            self.status_error = Some("Select a clip first.".to_string());
+            return false;
+        }
+        let mut end = 0.0_f64;
+        if let Some(track) = self.project.tracks.get_mut(self.current_track) {
+            for &i in &idxs {
+                let c = &mut track.clips[i];
+                let f = factor(c);
+                c.scale_time(f);
+                end = end.max(c.timeline_end());
+            }
+        }
+        self.extend_project_to(end);
+        self.selected_note = None;
+        self.stop_playback_notes();
+        self.status_error = None;
+        true
     }
 
     /// Snap note starts (and optionally ends) in the selected clips to the quantize grid.
@@ -1272,6 +1346,33 @@ impl DAWApp {
             self.begin_take();
             self.recording_started_transport = started_transport;
             self.project.playhead_beat = now;
+        }
+    }
+
+    /// Metronome: one click per beat the playhead enters while playing. The count-in
+    /// clicks on its own, so stay quiet during it.
+    fn update_metronome(&mut self) {
+        if !self.metronome || !self.playing || self.count_in_target.is_some() || self.dj.scrubbing {
+            self.metronome_last_beat = None;
+            return;
+        }
+        let pos = self.project.playhead_beat;
+        let beat = (pos + 1e-6).floor() as i64;
+        let click = match self.metronome_last_beat {
+            Some(last) => beat != last,
+            // Just started: click only if we're (nearly) on a beat, not mid-beat.
+            None => pos - (beat as f64) < 0.05,
+        };
+        self.metronome_last_beat = Some(beat);
+        if click {
+            let bar = self.project.time_sig_numerator.max(1) as i64;
+            let accent = beat.rem_euclid(bar) == 0;
+            if let Ok(mut eng) = self.audio_engine.lock() {
+                eng.synth.drum_hit(
+                    crate::model::drum::DrumKind::ClosedHat,
+                    if accent { 1.0 } else { 0.55 },
+                );
+            }
         }
     }
 
@@ -1695,6 +1796,11 @@ impl DAWApp {
             Some(t) if t > index => self.sequencer_draft_track = Some(t - 1),
             _ => {}
         }
+        self.sequencer_stash = std::mem::take(&mut self.sequencer_stash)
+            .into_iter()
+            .filter(|&(t, _)| t != index)
+            .map(|(t, d)| (if t > index { t - 1 } else { t }, d))
+            .collect();
         if self.current_track > index || self.current_track >= self.project.tracks.len() {
             self.current_track = self.current_track.saturating_sub(1);
         }
@@ -2159,8 +2265,11 @@ impl DAWApp {
         self.section_note_indices = None;
         self.section_drag_origins.clear();
         self.section_clip_index = None;
-        self.sequencer_draft_track = None;
-        self.sequencer_draft.clear();
+        self.clear_sequencer_drafts();
+        // Saved patterns belong to the project file: a new project starts with none.
+        self.saved_drum_patterns.clear();
+        self.selected_pattern_index = 0;
+        self.drum_pattern_name_input.clear();
         self.sync_instrument_to_track();
         self.sync_sequencer_visibility();
         self.status_error = None;
@@ -2259,6 +2368,8 @@ impl DAWApp {
         self.history = None; // a freshly loaded project starts a new undo history
         self.custom_instruments = saved.custom_instruments;
         self.saved_drum_patterns = saved.drum_patterns;
+        self.selected_pattern_index = 0;
+        self.clear_sequencer_drafts();
         self.audio.master_volume = saved.master_volume;
         let master_fx = saved.master_effects;
         self.audio.master_effects = master_fx;
@@ -2426,30 +2537,82 @@ impl DAWApp {
         (self.project.playhead_beat / bar).floor() * bar
     }
 
+    /// Load the sequencer grid for the current track: its unsaved draft if you left one
+    /// there, otherwise the bar under the playhead as recorded on the track.
     pub fn refresh_sequencer_draft(&mut self) {
+        self.stash_sequencer_draft();
         let track_idx = self.current_track;
-        let bar_start = self.sequencer_bar_start();
-        let beats_per_bar = self.project.beats_per_bar();
-        let steps = SEQUENCER_STEPS;
 
-        self.sequencer_draft.clear();
+        let (bar_start, draft) = match self.sequencer_stash.remove(&track_idx) {
+            Some(stashed) => stashed,
+            None => {
+                let bar_start = self.sequencer_bar_start();
+                (bar_start, self.sequencer_steps_on_track(track_idx, bar_start))
+            }
+        };
+        self.sequencer_draft = draft;
         self.sequencer_draft_bar_start = bar_start;
         self.sequencer_draft_track = Some(track_idx);
         self.sequencer_loop_beat = 0.0;
         self.sequencer_preview_step = u8::MAX;
         self.sequencer_last_frame = Instant::now();
+    }
 
+    /// Throw away the current track's draft and load the playhead's bar from the track
+    /// ("Reload bar", or after inserting a pattern).
+    pub fn reload_sequencer_draft_from_track(&mut self) {
+        self.sequencer_stash.remove(&self.current_track);
+        if self.sequencer_draft_track == Some(self.current_track) {
+            self.sequencer_draft_track = None;
+        }
+        self.refresh_sequencer_draft();
+    }
+
+    /// The steps already recorded on a track in the bar starting at `bar_start`.
+    fn sequencer_steps_on_track(&self, track_idx: usize, bar_start: f64) -> Vec<(DrumKind, u8, f32)> {
+        let beats_per_bar = self.project.beats_per_bar();
+        let mut steps = Vec::new();
         if let Some(track) = self.project.tracks.get(track_idx) {
             for note in track.flat_notes() {
                 let rel = note.start_beat - bar_start;
                 if rel >= 0.0 && rel < beats_per_bar - 0.001 {
                     if let Some(drum) = DrumKind::from_midi_pitch(note.pitch) {
-                        let step = beat_to_step(rel, beats_per_bar, steps);
-                        self.sequencer_draft.push((drum, step, note.velocity));
+                        let step = beat_to_step(rel, beats_per_bar, SEQUENCER_STEPS);
+                        steps.push((drum, step, note.velocity));
                     }
                 }
             }
         }
+        steps
+    }
+
+    /// Keep the draft of the track the sequencer is leaving if it differs from what's
+    /// recorded there (typed in but not recorded or saved as a pattern yet).
+    fn stash_sequencer_draft(&mut self) {
+        let Some(track_idx) = self.sequencer_draft_track else { return };
+        if track_idx >= self.project.tracks.len() {
+            return;
+        }
+        let bar_start = self.sequencer_draft_bar_start;
+        let key = |v: &[(DrumKind, u8, f32)]| {
+            let mut k: Vec<(u8, u8, u32)> =
+                v.iter().map(|&(d, s, vel)| (d as u8, s, vel.to_bits())).collect();
+            k.sort_unstable();
+            k
+        };
+        let recorded = self.sequencer_steps_on_track(track_idx, bar_start);
+        if key(&self.sequencer_draft) == key(&recorded) {
+            self.sequencer_stash.remove(&track_idx);
+        } else {
+            self.sequencer_stash
+                .insert(track_idx, (bar_start, std::mem::take(&mut self.sequencer_draft)));
+        }
+    }
+
+    fn clear_sequencer_drafts(&mut self) {
+        self.sequencer_draft_track = None;
+        self.sequencer_draft.clear();
+        self.sequencer_stash.clear();
     }
 
     /// Show the step sequencer for drums: selects a drum track (adding one if there is
@@ -2490,7 +2653,10 @@ impl DAWApp {
             .get(self.current_track)
             .map(|t| t.is_drum())
             .unwrap_or(false);
-        let docked = self.drum_view_sequencer && !self.bottom_keyboard && !self.dj_docked();
+        let docked = self.drum_view_sequencer
+            && !self.bottom_keyboard
+            && !self.dj_docked()
+            && !self.bottom_collapsed;
         let visible = on_drums && (docked || self.sequencer_popped_out);
         if visible && !self.show_drum_sequencer {
             self.show_drum_sequencer = true;
@@ -2894,8 +3060,10 @@ impl eframe::App for DAWApp {
         crate::ui::menu_bar::handle_file_shortcuts(self, ctx);
         self.update_window_title(ctx);
         self.sync_sequencer_visibility();
+        self.preload_track_library_instruments();
         self.update_playback();
         self.update_count_in();
+        self.update_metronome();
         self.update_recording_live();
         self.update_sequencer_preview();
         self.dj_frame();
@@ -3003,12 +3171,16 @@ impl eframe::App for DAWApp {
         }
 
         if self.show_user_guide {
+            if !self.guide_marked_seen {
+                self.guide_marked_seen = true;
+                let _ = crate::library::mark_guide_seen();
+            }
             let mut show = self.show_user_guide;
             egui::Window::new("User Guide")
                 .open(&mut show)
                 .default_size([420.0, 520.0])
                 .show(ctx, |ui| {
-                    crate::ui::show_user_guide(ui);
+                    crate::ui::show_user_guide(self, ui);
                 });
             self.show_user_guide = show;
         }
@@ -3042,7 +3214,9 @@ impl eframe::App for DAWApp {
 fn show_timeline_section(app: &mut DAWApp, ui: &mut egui::Ui) {
     // Reserve the whole bottom panel: its header rows (title, zoom, hint ≈ 100 px) plus the
     // roll itself, so the lowest piano-roll rows don't run off the bottom of the window.
-    let bottom = if app.dj_docked() {
+    let bottom = if app.bottom_collapsed {
+        crate::ui::COLLAPSED_BAR_HEIGHT
+    } else if app.dj_docked() {
         crate::ui::DJ_PANEL_HEIGHT + 34.0
     } else {
         crate::ui::constants::PIANO_ROLL_PANEL_HEIGHT + 100.0
@@ -3156,12 +3330,39 @@ impl DAWApp {
         if !self.instrument_fits_current_track(&instrument) {
             return false;
         }
+        // Load a library instrument's samples now, so the first notes after switching
+        // don't play on the fallback piano while they load in the background.
+        if let InstrumentId::Sampled(name) = &instrument {
+            self.ensure_library_loaded(name);
+        }
         if let Some(track) = self.project.tracks.get_mut(self.current_track) {
             track.instrument = instrument;
         }
         self.status_error = None;
         self.sync_instrument_to_track();
         true
+    }
+
+    /// Load a library instrument's samples right away (blocking, outside the audio lock).
+    pub fn ensure_library_loaded(&self, name: &str) {
+        let rate = self.audio_engine.lock().map(|e| e.sample_rate()).ok();
+        if let Some(rate) = rate {
+            crate::library::load_blocking(name, rate);
+        }
+    }
+
+    /// Start loading every library instrument the tracks use (no-op once cached), so
+    /// opened projects and undo/redo don't play their first notes on the fallback piano.
+    fn preload_track_library_instruments(&self) {
+        let rate = match self.audio_engine.lock() {
+            Ok(e) => e.sample_rate(),
+            Err(_) => return,
+        };
+        for track in &self.project.tracks {
+            if let InstrumentId::Sampled(name) = &track.instrument {
+                let _ = crate::library::zones(name, rate);
+            }
+        }
     }
 
     pub fn start_remote(&mut self) {

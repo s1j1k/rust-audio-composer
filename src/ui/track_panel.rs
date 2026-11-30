@@ -77,6 +77,7 @@ pub fn show_track_panel(app: &mut DAWApp, ui: &mut Ui) {
                     app.delete_selected_clips();
                 }
             });
+            clip_speed_controls(app, ui);
             ui.label(
                 egui::RichText::new("Ctrl+click or Shift+click bubbles to add or remove them.")
                     .small()
@@ -190,6 +191,7 @@ pub fn show_track_panel(app: &mut DAWApp, ui: &mut Ui) {
             if split_requested {
                 app.split_clips_at_playhead();
             }
+            clip_speed_controls(app, ui);
         } else {
             ui.label(
                 egui::RichText::new("Click a clip bubble on the timeline to edit it.")
@@ -269,6 +271,35 @@ pub fn show_track_panel(app: &mut DAWApp, ui: &mut Ui) {
     if ui.button("Open DJ mode").clicked() {
         app.open_dj_mode();
     }
+}
+
+/// Speed up / slow down the selected clips, or stretch them to a whole number of bars.
+fn clip_speed_controls(app: &mut DAWApp, ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Speed:");
+        for (label, speed, tip) in [
+            ("½×", 0.5, "Half speed (twice as long)"),
+            ("−5%", 1.0 / 1.05, "A little slower"),
+            ("+5%", 1.05, "A little faster"),
+            ("2×", 2.0, "Double speed (half as long)"),
+        ] {
+            if ui.small_button(label).on_hover_text(tip).clicked() {
+                app.set_selected_clips_speed(speed);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .button("Stretch to")
+            .on_hover_text(
+                "Speed the clip up or down so it lasts exactly this many bars. For a take                  played without the metronome: trim the edges to the phrase first, stretch,                  then Quantize.",
+            )
+            .clicked()
+        {
+            app.stretch_selected_clips_to_bars(app.stretch_bars);
+        }
+        ui.add(egui::DragValue::new(&mut app.stretch_bars).speed(0.05).range(0.25..=64.0).max_decimals(2).suffix(" bars"));
+    });
 }
 
 /// "Delete track?" confirmation, shown when the track still has notes (there's no undo).

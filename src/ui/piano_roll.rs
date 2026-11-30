@@ -16,6 +16,9 @@ const PLAYHEAD_HIT_WIDTH: f32 = 14.0;
 const NOTE_RESIZE_HANDLE: f32 = 8.0;
 const MIN_NOTE_BEATS: f64 = 0.25;
 
+/// Height the timeline leaves for the bottom panel when it's collapsed.
+pub const COLLAPSED_BAR_HEIGHT: f32 = 40.0;
+
 pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
     let is_drum = app
         .project
@@ -45,17 +48,45 @@ pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
     } else {
         View::Editor
     };
+    let track_name = app
+        .project
+        .tracks
+        .get(app.current_track)
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| "No track".to_string());
+    if app.bottom_collapsed {
+        // Folded down: one slim bar with a caret to bring the editor back.
+        let what = match current {
+            View::Dj => "DJ mixer",
+            View::Keyboard => "virtual piano",
+            View::Sequencer => "step sequencer",
+            View::Editor if is_drum => "drum roll",
+            View::Editor => "piano roll",
+        };
+        ui.horizontal(|ui| {
+            let expand = ui
+                .button(egui_phosphor::regular::CARET_UP)
+                .on_hover_text(format!("Show the {what}"));
+            let label = ui.add(
+                egui::Label::new(format!("{track_name} · show {what}")).sense(egui::Sense::click()),
+            );
+            if expand.clicked() || label.clicked() {
+                app.bottom_collapsed = false;
+                app.sync_sequencer_visibility();
+            }
+        });
+        return;
+    }
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(
-                app.project
-                    .tracks
-                    .get(app.current_track)
-                    .map(|t| t.name.as_str())
-                    .unwrap_or("No track"),
-            )
-            .strong(),
-        );
+        if ui
+            .button(egui_phosphor::regular::CARET_DOWN)
+            .on_hover_text("Hide this panel to see more tracks (bring it back with the caret at the bottom)")
+            .clicked()
+        {
+            app.bottom_collapsed = true;
+            app.sync_sequencer_visibility();
+        }
+        ui.label(egui::RichText::new(&track_name).strong());
         ui.separator();
         let mut view = current;
         if is_drum {

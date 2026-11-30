@@ -67,7 +67,7 @@ pub fn show_drum_sequencer_body(app: &mut DAWApp, ui: &mut Ui) {
             app.toggle_sequencer_run();
         }
         if ui.button("↺ Reload bar").on_hover_text("Load pattern from playhead bar on timeline").clicked() {
-            app.refresh_sequencer_draft();
+            app.reload_sequencer_draft_from_track();
         }
         if app.recording {
             ui.colored_label(Color32::from_rgb(255, 60, 60), "⏺ Recording to clip");
@@ -217,12 +217,12 @@ pub fn show_drum_sequencer_body(app: &mut DAWApp, ui: &mut Ui) {
             {
                 let beat = app.sequencer_bar_start();
                 app.insert_drum_pattern(track_idx, app.selected_pattern_index, beat);
-                app.refresh_sequencer_draft();
+                app.reload_sequencer_draft_from_track();
             }
             if ui.button("Insert at bar start").clicked() {
                 let beat = app.sequencer_bar_start();
                 app.insert_drum_pattern(track_idx, app.selected_pattern_index, beat);
-                app.refresh_sequencer_draft();
+                app.reload_sequencer_draft_from_track();
             }
         });
         for (i, pat) in app.saved_drum_patterns.clone().iter().enumerate() {
@@ -232,7 +232,7 @@ pub fn show_drum_sequencer_body(app: &mut DAWApp, ui: &mut Ui) {
                 ui.label(format!("{} — {} hits", pat_name, hit_count));
                 if ui.button("Insert").clicked() {
                     app.insert_drum_pattern(track_idx, i, app.sequencer_bar_start());
-                    app.refresh_sequencer_draft();
+                    app.reload_sequencer_draft_from_track();
                 }
             });
         }

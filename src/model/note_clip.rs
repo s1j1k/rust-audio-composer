@@ -251,6 +251,29 @@ impl NoteClip {
         times
     }
 
+    /// Stretch (factor > 1, slower) or squeeze (factor < 1, faster) the clip in time:
+    /// note positions and lengths, the content and the trims all scale; the clip's left
+    /// edge stays where it is on the timeline. A looping clip keeps its loop end, so it
+    /// repeats more (or fewer) times in the same span.
+    pub fn scale_time(&mut self, factor: f64) {
+        if !(factor.is_finite() && factor > 0.0) || (factor - 1.0).abs() < 1e-9 {
+            return;
+        }
+        for n in &mut self.notes {
+            n.start_beat *= factor;
+            n.duration_beats = (n.duration_beats * factor).max(1.0 / 64.0);
+        }
+        self.content_length *= factor;
+        self.source_length *= factor;
+        self.trim_start *= factor;
+        self.trim_end *= factor;
+        if self.loop_enabled {
+            self.loop_end_beat = self.loop_end_beat.max(self.start_beat + self.visible_length());
+        } else {
+            self.loop_end_beat = self.start_beat + self.visible_length();
+        }
+    }
+
     pub fn offset_on_timeline(&mut self, beat_delta: f64) {
         self.start_beat = (self.start_beat + beat_delta).max(0.0);
         if self.loop_enabled {
@@ -337,5 +360,20 @@ mod tests {
         c.drag_right_edge(9.0);
         let n = c.notes[0].clone();
         assert_eq!(c.note_play_length(&n, 8.0), 1.0);
+    }
+
+    #[test]
+    fn scale_time_halves_positions_and_keeps_left_edge() {
+        let mut c = NoteClip::new(1, "c".into(), 8.0);
+        c.add_note(Note::new(60, 0.0, 1.0));
+        c.add_note(Note::new(62, 2.0, 2.0));
+        c.recompute_bounds();
+        let len = c.visible_length();
+        c.scale_time(0.5);
+        assert_eq!(c.start_beat, 8.0);
+        assert!((c.visible_length() - len * 0.5).abs() < 1e-9);
+        assert!((c.notes[1].start_beat - 1.0).abs() < 1e-9);
+        assert!((c.notes[1].duration_beats - 1.0).abs() < 1e-9);
+        assert!((c.loop_end_beat - (8.0 + len * 0.5)).abs() < 1e-9);
     }
 }

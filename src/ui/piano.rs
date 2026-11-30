@@ -117,12 +117,56 @@ pub fn show_piano_body(app: &mut DAWApp, ui: &mut Ui, docked: bool) {
     ui.horizontal(|ui| {
         ui.label(format!("Instrument: {}", app.current_instrument_name()));
         ui.separator();
-        ui.label("Octaves:");
-        ui.add(egui::Slider::new(&mut app.piano_keyboard_octaves, 1..=4));
-        ui.label("Base:");
-        let mut oct = (app.piano_keyboard_base / 12) as i32;
-        if ui.add(egui::DragValue::new(&mut oct).range(0..=8)).changed() {
-            app.piano_keyboard_base = (oct * 12).clamp(0, 108) as u8;
+        // Range shown as note names, moved an octave at a time with the arrows.
+        let octaves = app.piano_keyboard_octaves.clamp(1, 4);
+        let max_base = ((128 - 12 * octaves as i32) / 12 * 12) as u8;
+        let base = app.piano_keyboard_base.min(max_base);
+        if ui
+            .add_enabled(base >= 12, egui::Button::new(egui_phosphor::regular::CARET_LEFT).small())
+            .on_hover_text("Octave down")
+            .clicked()
+        {
+            app.piano_keyboard_base = base - 12;
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "{}–{}",
+                crate::music::theory::pitch_to_name(base),
+                crate::music::theory::pitch_to_name(base + 12 * octaves - 1)
+            ))
+            .monospace(),
+        );
+        if ui
+            .add_enabled(base + 12 <= max_base, egui::Button::new(egui_phosphor::regular::CARET_RIGHT).small())
+            .on_hover_text("Octave up")
+            .clicked()
+        {
+            app.piano_keyboard_base = base + 12;
+        }
+        ui.separator();
+        // Octave count: arrows, or click the number to type one (drag also works).
+        let mut count = octaves;
+        if ui
+            .add_enabled(count > 1, egui::Button::new(egui_phosphor::regular::CARET_DOWN).small())
+            .on_hover_text("Fewer octaves")
+            .clicked()
+        {
+            count -= 1;
+        }
+        ui.add(egui::DragValue::new(&mut count).range(1..=4).speed(0.05))
+            .on_hover_text("Number of octaves (1–4): click to type");
+        if ui
+            .add_enabled(count < 4, egui::Button::new(egui_phosphor::regular::CARET_UP).small())
+            .on_hover_text("More octaves")
+            .clicked()
+        {
+            count += 1;
+        }
+        ui.label(if count == 1 { "octave" } else { "octaves" });
+        if count != octaves {
+            app.piano_keyboard_octaves = count;
+            let max_base = ((128 - 12 * count as i32) / 12 * 12) as u8;
+            app.piano_keyboard_base = app.piano_keyboard_base.min(max_base);
         }
         ui.separator();
         let label = if app.keyboard_mapping_minimized { "Show keyboard map" } else { "Hide keyboard map" };
@@ -347,8 +391,9 @@ fn draw_virtual_piano_keys(app: &mut DAWApp, ui: &mut Ui, max_height: f32) {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.raw_scroll_delta.y);
         if scroll.abs() > 0.01 {
             let delta = if scroll > 0.0 { -12 } else { 12 };
+            let max_base = (128 - 12 * app.piano_keyboard_octaves.clamp(1, 4) as i32) / 12 * 12;
             app.piano_keyboard_base =
-                (app.piano_keyboard_base as i32 + delta).clamp(0, 108) as u8;
+                (app.piano_keyboard_base as i32 + delta).clamp(0, max_base) as u8;
         }
     }
 

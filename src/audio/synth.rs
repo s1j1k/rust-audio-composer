@@ -429,6 +429,14 @@ impl SynthEngine {
             .as_deref()
             .and_then(|name| crate::library::zones(name, self.sample_rate))
             .and_then(|z| z.pick(pitch, velocity));
+        if library_pick.is_none()
+            && params
+                .library
+                .as_deref()
+                .is_some_and(|name| crate::library::is_loading(name, self.sample_rate))
+        {
+            return;
+        }
         let (soft, hard, mix, root, multi) = match library_pick {
             Some(z) => (z.soft, z.hard, 0.0, z.root_freq, false),
             None => match multisample::zones(kind, self.sample_rate)

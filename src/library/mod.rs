@@ -353,7 +353,9 @@ pub fn decode_to_mono(bytes: Vec<u8>, extension_hint: Option<&str>) -> Result<(V
 
 #[derive(Clone)]
 enum LoadState {
-    Loading,
+    /// Background load in flight; the number tells loads apart, so one that finishes
+    /// after the instrument was edited (and invalidated) doesn't store stale samples.
+    Loading(u64),
     Ready(Arc<ZoneMap>),
     Failed,
 }
@@ -388,16 +390,18 @@ fn build_zone_map(name: &str, sample_rate: f32) -> Option<ZoneMap> {
     }
 }
 
-/// The loaded zones for `name`, or None while they load in the background (the voice
-/// falls back to the built-in piano for those first notes).
+/// The loaded zones for `name`, or None while they load in the background (see
+/// [`is_loading`]) or if the instrument can't be loaded.
 pub fn zones(name: &str, sample_rate: f32) -> Option<Arc<ZoneMap>> {
+    static NEXT_LOAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let key = (name.to_string(), sample_rate as u32);
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     match c.get(&key) {
         Some(LoadState::Ready(z)) => Some(z.clone()),
         Some(_) => None,
         None => {
-            c.insert(key.clone(), LoadState::Loading);
+            let load = NEXT_LOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            c.insert(key.clone(), LoadState::Loading(load));
             let name = name.to_string();
             std::thread::Builder::new()
                 .name(format!("library-{name}"))
@@ -407,7 +411,9 @@ pub fn zones(name: &str, sample_rate: f32) -> Option<Arc<ZoneMap>> {
                         None => LoadState::Failed,
                     };
                     if let Ok(mut c) = cache().lock() {
-                        c.insert(key, state);
+                        if matches!(c.get(&key), Some(LoadState::Loading(l)) if *l == load) {
+                            c.insert(key, state);
+                        }
                     }
                 })
                 .ok();
@@ -416,7 +422,14 @@ pub fn zones(name: &str, sample_rate: f32) -> Option<Arc<ZoneMap>> {
     }
 }
 
-/// Load synchronously (for WAV export, which can't wait for a background thread).
+/// Still loading in the background (the voice stays silent rather than playing the
+/// fallback piano, which sounded like the wrong instrument).
+pub fn is_loading(name: &str, sample_rate: f32) -> bool {
+    let key = (name.to_string(), sample_rate as u32);
+    matches!(cache().lock().ok().and_then(|c| c.get(&key).cloned()), Some(LoadState::Loading(_)))
+}
+
+/// Load synchronously (WAV export, and before previewing or assigning an instrument).
 pub fn load_blocking(name: &str, sample_rate: f32) {
     let key = (name.to_string(), sample_rate as u32);
     if matches!(cache().lock().ok().and_then(|c| c.get(&key).cloned()), Some(LoadState::Ready(_))) {
@@ -445,7 +458,8 @@ pub fn synth_params(name: &str) -> SynthParams {
     }
 }
 
-/// Folder to remember the Freesound API key in (outside any project or repository).
+/// App settings kept between runs (outside any project or repository): the Freesound
+/// API key and whether the user guide has been shown once.
 pub fn settings_path() -> PathBuf {
     home_dir().join("rust-audio-composer").join("settings.json")
 }
@@ -454,24 +468,43 @@ pub fn settings_path() -> PathBuf {
 struct Settings {
     #[serde(default)]
     freesound_api_key: String,
+    #[serde(default)]
+    guide_seen: bool,
 }
 
-pub fn load_api_key() -> String {
+fn load_settings() -> Settings {
     fs::read_to_string(settings_path())
         .ok()
         .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
-        .map(|s| s.freesound_api_key)
         .unwrap_or_default()
 }
 
-pub fn save_api_key(key: &str) -> Result<(), String> {
+/// Change one setting and write the file back, keeping the others.
+fn update_settings(change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let mut settings = load_settings();
+    change(&mut settings);
     let path = settings_path();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let s = Settings { freesound_api_key: key.trim().to_string() };
-    fs::write(&path, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?)
+    fs::write(&path, serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
+}
+
+pub fn load_api_key() -> String {
+    load_settings().freesound_api_key
+}
+
+pub fn save_api_key(key: &str) -> Result<(), String> {
+    update_settings(|s| s.freesound_api_key = key.trim().to_string())
+}
+
+pub fn guide_seen() -> bool {
+    load_settings().guide_seen
+}
+
+pub fn mark_guide_seen() -> Result<(), String> {
+    update_settings(|s| s.guide_seen = true)
 }
 
 /// Read a file and decode it, using its extension as a format hint.

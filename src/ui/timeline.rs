@@ -37,10 +37,6 @@ fn row_layout(app: &DAWApp) -> Vec<(f32, bool)> {
 
 pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
     ui.heading("Timeline");
-    ui.label(
-        "Clips group notes from each recording or edit — drag to move, trim edges to crop (recoverable), \
-         drag the loop handle to repeat.",
-    );
     ui.horizontal(|ui| {
         show_zoom_controls(app, ui, "timeline_zoom");
         ui.checkbox(&mut app.snap_playhead, "Snap playhead to beats")
@@ -73,6 +69,7 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
     let total_height = tracks_height + if dj_row { DJ_ROW_HEIGHT } else { 0.0 };
     let body_height = RULER_HEIGHT + total_height;
 
+    let view_top = ui.clip_rect().min.y;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
 
@@ -80,29 +77,10 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
             Vec2::new(TRACK_HEADER_WIDTH, body_height),
             Sense::hover(),
         );
+        // The ruler row sticks to the top of the view when the timeline is scrolled down,
+        // so the bar numbers are always visible.
+        let stick = (view_top - left_rect.min.y).clamp(0.0, total_height.max(0.0));
         {
-            let corner = Rect::from_min_size(left_rect.min, Vec2::new(TRACK_HEADER_WIDTH, RULER_HEIGHT));
-            ui.painter_at(left_rect).rect_filled(
-                corner,
-                0.0,
-                Color32::from_rgb(28, 28, 34),
-            );
-            // Always-visible "+" for adding tracks, in the corner above the track names.
-            let plus_rect = Rect::from_min_size(corner.min + Vec2::new(4.0, 1.0), Vec2::new(TRACK_HEADER_WIDTH - 8.0, RULER_HEIGHT - 2.0));
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(plus_rect), |ui| {
-                ui.menu_button(egui::RichText::new("+ Add track").small(), |ui| {
-                    if ui.button("Melodic track").on_hover_text("Piano, bass, synths, sample instruments…").clicked() {
-                        app.add_new_track(false);
-                        ui.close_menu();
-                    }
-                    if ui.button("Drum track").on_hover_text("Drum kit with the step sequencer").clicked() {
-                        app.add_new_track(true);
-                        ui.close_menu();
-                    }
-                })
-                .response
-                .on_hover_text("Add a melodic or drum track");
-            });
             for i in 0..track_count {
                 let (top, lane) = rows[i];
                 let row_rect = Rect::from_min_size(
@@ -125,6 +103,30 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                 );
                 draw_dj_row_header(app, ui, r);
             }
+            // Drawn after the headers so it stays on top of them when pinned.
+            let corner = Rect::from_min_size(left_rect.min + Vec2::new(0.0, stick), Vec2::new(TRACK_HEADER_WIDTH, RULER_HEIGHT));
+            ui.interact(corner, ui.id().with("timeline_corner"), Sense::click());
+            ui.painter_at(left_rect).rect_filled(
+                corner,
+                0.0,
+                Color32::from_rgb(28, 28, 34),
+            );
+            // Always-visible "+" for adding tracks, in the corner above the track names.
+            let plus_rect = Rect::from_min_size(corner.min + Vec2::new(4.0, 1.0), Vec2::new(TRACK_HEADER_WIDTH - 8.0, RULER_HEIGHT - 2.0));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(plus_rect), |ui| {
+                ui.menu_button(egui::RichText::new("+ Add track").small(), |ui| {
+                    if ui.button("Melodic track").on_hover_text("Piano, bass, synths, sample instruments…").clicked() {
+                        app.add_new_track(false);
+                        ui.close_menu();
+                    }
+                    if ui.button("Drum track").on_hover_text("Drum kit with the step sequencer").clicked() {
+                        app.add_new_track(true);
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text("Add a melodic or drum track");
+            });
         }
 
         egui::ScrollArea::horizontal()
@@ -141,8 +143,10 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                 );
                 handle_zoom_scroll(app, ui, area_response.hovered());
 
-                let ruler_rect = Rect::from_min_size(area_rect.min, Vec2::new(content_width, RULER_HEIGHT));
-                draw_time_ruler(app, &ui.painter_at(ruler_rect), ruler_rect, total_beats);
+                let ruler_rect = Rect::from_min_size(
+                    area_rect.min + Vec2::new(0.0, stick),
+                    Vec2::new(content_width, RULER_HEIGHT),
+                );
 
                 let grid_rect = Rect::from_min_size(
                     egui::pos2(area_rect.min.x, area_rect.min.y + RULER_HEIGHT),
@@ -195,10 +199,13 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                         );
                     }
 
-                    draw_track_clips(app, ui, &painter, row_rect, i, grid_rect.min.x);
-
+                    // Registered before the clips so the clip bubbles sit on top and get
+                    // their own clicks and right-clicks; the row only gets empty space.
                     let row_response =
                         ui.interact(row_rect, ui.id().with(("track_row", i)), Sense::click());
+                    draw_track_clips(app, ui, &painter, row_rect, i, grid_rect.min.x);
+
+                    row_response.context_menu(|ui| track_context_menu(app, ui, i));
                     if row_response.clicked() {
                         if let Some(pos) = row_response.interact_pointer_pos() {
                             app.select_track(i);
@@ -226,6 +233,8 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                     draw_dj_row(app, ui, &painter, r, grid_rect.min.x);
                 }
 
+                // After the rows, so a pinned ruler covers the track scrolled under it.
+                draw_time_ruler(app, &ui.painter_at(ruler_rect), ruler_rect, total_beats);
                 playhead_scrubber(app, ui, ruler_rect, grid_rect, "timeline_playhead");
                 if app.clip_snapped && app.clip_drag.is_some() {
                     let x = x_from_beat(app, app.project.playhead_beat, grid_rect.min.x);
@@ -239,6 +248,9 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                 let header_painter = ui.painter_at(left_rect);
                 for &(top, _) in rows.iter().skip(1) {
                     let y = left_rect.min.y + RULER_HEIGHT + top;
+                    if y < left_rect.min.y + stick + RULER_HEIGHT {
+                        continue; // under the pinned corner
+                    }
                     header_painter.line_segment(
                         [
                             egui::pos2(left_rect.min.x, y),
@@ -453,10 +465,14 @@ fn draw_track_header_in_rect(app: &mut DAWApp, ui: &mut Ui, rect: Rect, index: u
                 });
             });
             let clips = if clip_count == 1 { "1 clip".to_string() } else { format!("{clip_count} clips") };
-            ui.label(
-                egui::RichText::new(format!("{instrument_label} · {clips}"))
-                    .small()
-                    .color(Color32::GRAY),
+            // Not selectable, so a right-click here still opens the track menu.
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{instrument_label} · {clips}"))
+                        .small()
+                        .color(Color32::GRAY),
+                )
+                .selectable(false),
             );
         });
     });
@@ -931,6 +947,26 @@ fn clip_context_menu(app: &mut DAWApp, ui: &mut Ui, track_index: usize, clip_idx
                 .clicked()
             {
                 app.set_selected_clip_length_bars(bars as f64);
+                ui.close_menu();
+            }
+        }
+    });
+    ui.menu_button("Speed", |ui| {
+        for (label, speed) in [("Half speed", 0.5), ("Slower 5%", 1.0 / 1.05), ("Faster 5%", 1.05), ("Double speed", 2.0)] {
+            if ui.button(label).clicked() {
+                app.set_selected_clips_speed(speed);
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        for bars in [1u32, 2, 4, 8] {
+            let label = if bars == 1 { "Stretch to 1 bar".to_string() } else { format!("Stretch to {bars} bars") };
+            if ui
+                .button(label)
+                .on_hover_text("Speed up or slow down so the clip lasts exactly this long")
+                .clicked()
+            {
+                app.stretch_selected_clips_to_bars(bars as f64);
                 ui.close_menu();
             }
         }

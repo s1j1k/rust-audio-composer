@@ -33,6 +33,17 @@
 - [ ] **MIDI input** — support external MIDI keyboards via midir crate
 - [ ] **MIDI file import/export**
 
+## Timing
+
+- [x] **Basic quantize** — grid, strength, optional lengths (Ctrl+U)
+- [x] **Clip speed** — half / double / ±5%, stretch a clip to N bars
+- [x] **Metronome** during playback
+- [ ] **Detect the implied beat of a free-time take** — estimate tempo and beat phase from
+      note onsets (onset intervals → tempo histogram / autocorrelation, then phase fit), with
+      tempo drift over the take; then offer "conform to song tempo" (warp the take onto the
+      grid) or "set song tempo from take"
+- [ ] Groove quantize (swing / humanize templates) instead of a straight grid
+
 ## UI / UX
 
 - [ ] **Zoomable piano roll** — horizontal and vertical zoom

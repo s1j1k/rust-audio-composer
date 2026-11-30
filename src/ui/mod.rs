@@ -27,7 +27,9 @@ pub use drum_sequencer::{show_drum_sequencer, show_drum_sequencer_body};
 pub use instrument_designer::show_instrument_designer;
 pub use options::show_options;
 pub use piano::{piano_keyboard_input, show_piano_body, show_piano_window};
-pub use piano_roll::{show_piano_roll_detail, visible_pitch_count as piano_roll_visible_pitch_count};
+pub use piano_roll::{
+    show_piano_roll_detail, visible_pitch_count as piano_roll_visible_pitch_count, COLLAPSED_BAR_HEIGHT,
+};
 pub use remote_panel::show_remote_panel;
 pub use timeline::show_multi_track_timeline;
 pub use track_panel::{show_delete_track_confirm, show_track_panel};

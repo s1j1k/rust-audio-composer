@@ -47,6 +47,13 @@ pub fn show_transport(app: &mut DAWApp, ui: &mut Ui) {
         {
             app.toggle_loop();
         }
+        if ui
+            .selectable_label(app.metronome, format!("{} Metronome", egui_phosphor::regular::METRONOME))
+            .on_hover_text("Click on every beat during playback (louder on the first beat of each bar)")
+            .clicked()
+        {
+            app.metronome = !app.metronome;
+        }
         if let (true, Some((mut a, mut b))) = (app.loop_enabled, app.loop_region) {
             // Start / end as beat numbers (1 = the first beat), editable by dragging or typing.
             let total = app.project.total_beats;
