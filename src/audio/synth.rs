@@ -393,6 +393,18 @@ impl SynthEngine {
         let slot = self.drum_voice_slot();
         // Any non-hat kind: hats choke each other, nothing else is kind-specific.
         self.drum_voices[slot].trigger(sample, DrumKind::Cymbal, 0.9);
+        // No kind marks it as a preview, so `stop_auditions` finds it.
+        self.drum_voices[slot].kind = None;
+    }
+
+    /// Fade out previews started with [`Self::audition`].
+    pub fn stop_auditions(&mut self) {
+        for v in &mut self.drum_voices {
+            if v.kind.is_none() && v.is_active() {
+                v.choke = true;
+                v.envelope = v.envelope.min(0.3);
+            }
+        }
     }
 
     pub fn library(&self) -> &SampleLibrary {

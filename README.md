@@ -8,6 +8,14 @@ A native desktop Digital Audio Workstation (DAW) written in Rust. Make beats wit
 
 Everything runs locally on your computer: no cloud, no account, and your projects stay on your disk.
 
+## Download a build
+
+Every push to `master` builds the app on GitHub Actions and publishes it as the
+**snapshot** pre-release: open the repository's **Releases** page → *Latest snapshot*
+and download `ChorDAW-windows-x64.zip` (unzip, run `rust-audio-composer.exe`). macOS
+and Linux builds are there too but haven't been tested by hand yet. Each run's builds
+are also kept for 30 days under **Actions → the run → Artifacts**.
+
 ## Running locally
 
 ### 1. Install Rust (one time)
@@ -115,6 +123,30 @@ Open **View → Instrument library**, or **Browse more instruments…** under th
 - **Import folder:** for packs you download yourself (soundpacks.com, VCSL, Philharmonia…). Choose the folder; notes are read from names like `Cello_A3.wav` or measured from the audio, and you can correct them (with an octave fix for packs that call middle C "C3").
 - **Only sounds you may use in songs you release or sell can be added:** Creative Commons 0, Attribution (CC BY), or packs whose licence says they're royalty-free for music. NonCommercial and unknown licences are refused. Every sample keeps its title, author, licence and link, listed under **Credits** for each instrument; credit Attribution authors when you publish.
 - Instruments are stored in `~/rust-audio-composer/instruments/` and appear in every instrument picker (including the phone's) under **Sample library**.
+
+### Voice / audio tracks and audio clips (unpitched sounds)
+
+Not everything should be played as notes: vocals, loops, breaks, foley and effects play
+**as they are**. **+ Add track** offers the same kinds of track as other DAWs:
+*Voice / Audio*, *Virtual instrument*, *Drum machine* and *Sampler* (MIDI instruments are
+listed but not available yet).
+
+- **Record from your microphone:** add a *Voice / Audio* track and press **Record**.
+  One bar of count-in, then the take records until you stop; it appears as an audio clip
+  with its waveform. Wear headphones so the mic doesn't pick up the playback.
+- **Drag sound files onto the timeline** (WAV, FLAC, OGG, MP3, AIFF): drop on a track to
+  put the clip there, at that beat — melodic tracks can hold audio clips too — or
+  anywhere else for a new audio track. Also **+ Add track → Import audio file…**, or
+  copy a file path ("Copy as path" in Explorer) and press Ctrl+V.
+- **Sound browser** (Edit → Sound browser, or *Browse sounds* under the timeline):
+  search Freesound for **any** sounds — loops, one-shots, vocal chops, risers — with a
+  length limit, preview them and **Add** them to the selected track at the playhead.
+  The same licence rules as the Instrument Library apply, and each clip keeps its
+  credit. *My sounds* lists everything you've imported or recorded.
+- Audio clips move, trim, split, loop, copy and paste like note clips, and have a gain
+  control in the bottom panel. They play at their recorded speed: changing the tempo
+  resizes them rather than stretching the audio. Sounds are copied as mono WAVs into
+  `~/rust-audio-composer/audio/`, so projects keep working if the originals move.
 
 ### ✨ Sound Designer (describe a timbre)
 1. Describe the sound the way you'd tell a producer friend: *"dark gritty 808 with a long tail"*, *"dusty lofi rhodes, warm and a bit wobbly"*, *"lush cinematic strings that swell slowly"*.
@@ -324,7 +356,8 @@ To keep that promise, every sound the app ships with, downloads or will be train
 
 See [TODO.md](TODO.md). Highlights:
 - Lower-latency audio (buffer-size setting, exclusive mode, lock-free note queue)
-- MIDI in/out, so external keyboards work and phones can control other software
+- MIDI in/out, so external keyboards work and phones can control other software (MIDI instrument tracks are stubbed in the Add track menu)
+- Test the macOS and Linux builds by hand
 - Native iOS app with Bluetooth MIDI (playing without Wi-Fi)
 - Undo/redo, MIDI file import/export
 

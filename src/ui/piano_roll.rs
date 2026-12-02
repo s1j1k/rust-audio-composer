@@ -61,6 +61,7 @@ pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
             View::Keyboard => "virtual piano",
             View::Sequencer => "step sequencer",
             View::Editor if is_drum => "drum roll",
+            View::Editor if app.current_track_is_audio() => "audio track",
             View::Editor => "piano roll",
         };
         ui.horizontal(|ui| {
@@ -92,6 +93,8 @@ pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
         if is_drum {
             ui.selectable_value(&mut view, View::Sequencer, "Step sequencer");
             ui.selectable_value(&mut view, View::Editor, "Drum roll");
+        } else if app.current_track_is_audio() {
+            ui.selectable_value(&mut view, View::Editor, format!("{} Audio", egui_phosphor::regular::MICROPHONE));
         } else {
             ui.selectable_value(&mut view, View::Editor, "Piano roll");
         }
@@ -188,6 +191,11 @@ pub fn show_piano_roll_detail(app: &mut DAWApp, ui: &mut Ui) {
             .auto_shrink([false, false])
             .max_height(ui.available_height().max(120.0))
             .show(ui, |ui| crate::ui::show_drum_sequencer_body(app, ui));
+        return;
+    }
+
+    if app.current_track_is_audio() || crate::ui::audio_track::selected_audio_clip(app).is_some() {
+        crate::ui::audio_track::show_audio_track_panel(app, ui);
         return;
     }
 

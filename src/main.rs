@@ -15,7 +15,9 @@ fn main() -> Result<(), eframe::Error> {
     // Window / taskbar icon: a cursive "Ch" (assets/icon.png). See CREDITS.md.
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 800.0])
-        .with_title("ChorDAW");
+        .with_title("ChorDAW")
+        // Sound files can be dragged onto the timeline.
+        .with_drag_and_drop(true);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
     }

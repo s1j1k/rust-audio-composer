@@ -22,7 +22,7 @@ pub use instrument::{
     default_params_for_kind, default_profiles,
 };
 pub use note::Note;
-pub use note_clip::NoteClip;
+pub use note_clip::{AudioSource, NoteClip};
 pub use project::Project;
 pub use saved_project::SavedProject;
 pub use song_section::SongSection;

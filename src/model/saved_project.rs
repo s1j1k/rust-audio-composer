@@ -7,8 +7,9 @@ use std::fs;
 use std::path::Path;
 
 /// v6: effect automation lanes, DJ mixer channels / crossfader, track icons, channel EQ,
-/// filter and echo. All new fields default, so v5 files load unchanged.
-pub const PROJECT_FILE_VERSION: u32 = 6;
+/// filter and echo. v7: audio tracks and audio clips (sound files referenced by path).
+/// All new fields default, so older files load unchanged.
+pub const PROJECT_FILE_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedProject {

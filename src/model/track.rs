@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub enum TrackKind {
     Melodic,
     Drum,
+    /// Voice / audio: recorded from the microphone or made of imported sound files.
+    Audio,
 }
 
 impl Default for TrackKind {
@@ -88,6 +90,24 @@ impl Track {
         track
     }
 
+    pub fn new_audio(index: usize) -> Self {
+        let mut track = Self::new(index);
+        track.name = format!("Audio {}", index + 1);
+        track.kind = TrackKind::Audio;
+        track.color = [235, 90, 120];
+        track.icon = Some(TrackIcon::Microphone);
+        track
+    }
+
+    pub fn is_audio_track(&self) -> bool {
+        self.kind == TrackKind::Audio
+    }
+
+    /// No clips, or only empty note clips (nothing would be lost by deleting it).
+    pub fn is_empty(&self) -> bool {
+        self.clips.iter().all(|c| c.notes.is_empty() && c.audio.is_none())
+    }
+
     pub fn icon(&self) -> TrackIcon {
         self.icon.unwrap_or_else(|| TrackIcon::default_for(&self.instrument))
     }
@@ -152,7 +172,8 @@ impl Track {
     }
 
     pub fn is_drum(&self) -> bool {
-        self.kind == TrackKind::Drum || self.instrument.is_drum_track()
+        self.kind == TrackKind::Drum
+            || (self.kind != TrackKind::Audio && self.instrument.is_drum_track())
     }
 
     pub fn ensure_clips_migrated(&mut self, next_id: &mut u64) {

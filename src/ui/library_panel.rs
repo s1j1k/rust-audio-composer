@@ -503,7 +503,7 @@ fn freesound_tab(app: &mut DAWApp, ui: &mut Ui) {
     });
 }
 
-fn license_badge(ui: &mut Ui, license: &str) {
+pub(crate) fn license_badge(ui: &mut Ui, license: &str) {
     let (text, color) = match license {
         "Creative Commons 0" => ("CC0", Color32::from_rgb(110, 200, 130)),
         "Attribution" => ("CC BY", Color32::from_rgb(120, 170, 240)),
@@ -523,6 +523,7 @@ fn start_search(lib: &mut LibraryUi) {
         license: lib.license,
         detected_note_only: lib.detected_only,
         page: lib.page,
+        scope: freesound::SearchScope::InstrumentNotes,
     };
     lib.busy = Some("Searching Freesound…".to_string());
     lib.selected.clear();
@@ -563,7 +564,7 @@ fn preview(app: &mut DAWApp, s: &FsSound) {
     });
 }
 
-fn ext_of(url: &str) -> Option<&'static str> {
+pub(crate) fn ext_of(url: &str) -> Option<&'static str> {
     if url.ends_with(".mp3") {
         Some("mp3")
     } else if url.ends_with(".ogg") {

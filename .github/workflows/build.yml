@@ -1,0 +1,115 @@
+# Builds ChorDAW for Windows, macOS and Linux.
+#
+# - Every push / pull request: build + run the tests on all three.
+# - Every push to master (or main): the builds are also published as the rolling
+#   "snapshot" pre-release (Releases → "Latest snapshot"), replacing the previous one,
+#   and kept as workflow artifacts for 30 days (Actions → the run → Artifacts).
+#
+# Windows is the tested platform. The macOS and Linux builds compile and pass the
+# unit tests here but haven't been tried by hand yet — see TODO.md.
+
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+            exe: rust-audio-composer.exe
+          - os: macos-latest
+            name: macos-arm64
+            exe: rust-audio-composer
+          - os: ubuntu-22.04
+            name: linux-x64
+            exe: rust-audio-composer
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries (audio, windowing, TLS)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/ChorDAW
+          cp "target/release/${{ matrix.exe }}" dist/ChorDAW/
+          cp README.md CREDITS.md dist/ChorDAW/
+          echo "Built from ${GITHUB_SHA} on $(date -u +%Y-%m-%dT%H:%MZ)" > dist/ChorDAW/BUILD.txt
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "ChorDAW-${{ matrix.name }}.zip" ChorDAW > /dev/null
+          else
+            tar czf "ChorDAW-${{ matrix.name }}.tar.gz" ChorDAW
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChorDAW-${{ matrix.name }}
+          path: dist/ChorDAW-${{ matrix.name }}.*
+          retention-days: 30
+
+  snapshot:
+    # Only for pushes to the main branch, once every platform built.
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the "snapshot" pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete snapshot --yes --cleanup-tag || true
+          git tag -f snapshot "$GITHUB_SHA"
+          git push -f origin snapshot
+          gh release create snapshot dist/* \
+            --prerelease \
+            --title "Latest snapshot ($(git log -1 --format=%h): $(git log -1 --format=%s | cut -c1-60))" \
+            --notes "Automatic build of the latest commit on ${GITHUB_REF_NAME} ($(git log -1 --format=%H)).
+
+          **Windows:** download \`ChorDAW-windows-x64.zip\`, unzip, run \`rust-audio-composer.exe\`. Windows SmartScreen may warn because the app isn't signed: *More info → Run anyway*.
+
+          **macOS (Apple Silicon, untested):** download \`ChorDAW-macos-arm64.tar.gz\`, extract, then in Terminal: \`xattr -d com.apple.quarantine rust-audio-composer && ./rust-audio-composer\` (the build isn't signed or notarized).
+
+          **Linux (x64, untested):** download \`ChorDAW-linux-x64.tar.gz\`, extract, run \`./rust-audio-composer\`. Needs ALSA/PulseAudio/PipeWire and an X11 or Wayland desktop."

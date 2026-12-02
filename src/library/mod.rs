@@ -8,6 +8,7 @@
 //!
 //! Deliberately no loops or beats: only single notes, so music is built from scratch.
 
+pub mod audio_files;
 pub mod freesound;
 pub mod notes;
 
@@ -288,7 +289,17 @@ pub fn prepare_note_sample(mut samples: Vec<f32>, rate: f32) -> Vec<f32> {
 // ---- Decoding ----------------------------------------------------------------------
 
 /// Decode any supported audio file (WAV, FLAC, OGG Vorbis, MP3, AIFF) to mono samples.
+/// Stops after 30 s: instrument notes are short, so don't decode a whole song by accident.
 pub fn decode_to_mono(bytes: Vec<u8>, extension_hint: Option<&str>) -> Result<(Vec<f32>, f32), String> {
+    decode_to_mono_max(bytes, extension_hint, 30.0)
+}
+
+/// Like [`decode_to_mono`], keeping up to `max_secs` of audio.
+pub fn decode_to_mono_max(
+    bytes: Vec<u8>,
+    extension_hint: Option<&str>,
+    max_secs: f32,
+) -> Result<(Vec<f32>, f32), String> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::DecoderOptions;
     use symphonia::core::formats::FormatOptions;
@@ -339,8 +350,9 @@ pub fn decode_to_mono(bytes: Vec<u8>, extension_hint: Option<&str>) -> Result<(V
         for frame in sb.samples().chunks(channels) {
             mono.push(frame.iter().sum::<f32>() / channels as f32);
         }
-        if mono.len() as f32 > rate * 30.0 {
-            break; // single notes only; don't decode a whole song by accident
+        if mono.len() as f32 > rate * max_secs {
+            mono.truncate((rate * max_secs) as usize);
+            break;
         }
     }
     if mono.is_empty() {

@@ -3,6 +3,7 @@ use super::{effects::EffectProcessor, synth::SynthEngine};
 use crate::model::effects::{MasterEffects, TrackEffects};
 use crate::model::instrument::{InstrumentId, InstrumentProfile, SynthParams};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How raw touch/click strength maps to note velocity for live playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -68,10 +69,50 @@ pub struct BusMix {
 /// per-track EQ / filter / echo / fader apply live, exactly as in WAV export.
 struct TrackBus {
     synth: SynthEngine,
+    /// Audio clips playing on this track.
+    audio: Vec<AudioVoice>,
     fx: EffectProcessor,
     mix: BusMix,
     gain_now: f32,
     peak: f32,
+}
+
+/// One audio clip (or loop pass of one) playing: `data[pos..end]` at the engine rate.
+struct AudioVoice {
+    data: Arc<Vec<f32>>,
+    pos: usize,
+    end: usize,
+    gain: f32,
+    /// Fade envelope (0..1): fades in at the start and out when stopped, so starting
+    /// mid-sound or stopping never clicks.
+    env: f32,
+    stopping: bool,
+}
+
+/// Fade time for audio clip starts / stops / window edges.
+const AUDIO_FADE_SECS: f32 = 0.004;
+
+impl AudioVoice {
+    fn next_sample(&mut self, step: f32) -> f32 {
+        if self.pos >= self.end {
+            return 0.0;
+        }
+        if self.stopping {
+            self.env -= step;
+        } else {
+            self.env = (self.env + step).min(1.0);
+        }
+        // Fade out over the last few ms before the clip's edge too.
+        let left = (self.end - self.pos) as f32 * step;
+        let env = self.env.min(left).max(0.0);
+        let s = self.data.get(self.pos).copied().unwrap_or(0.0);
+        self.pos += 1;
+        s * env * self.gain
+    }
+
+    fn done(&self) -> bool {
+        self.pos >= self.end || (self.stopping && self.env <= 0.0)
+    }
 }
 
 /// Seconds for a gain change (fader, crossfader) to glide, so moves never click.
@@ -150,6 +191,7 @@ impl AudioEngine {
             fx.jump_to(&mix.fx);
             self.buses.push(TrackBus {
                 synth: SynthEngine::new(sr),
+                audio: Vec::new(),
                 fx,
                 mix,
                 gain_now: mix.gain,
@@ -186,6 +228,31 @@ impl AudioEngine {
             // Bus not created yet (first frame): play it on the live synth.
             None => self.play_note_for_instrument(pitch, velocity, instrument, track_filter),
         }
+    }
+
+    /// Play `data[start..end]` (an audio clip, at the engine's sample rate) on a track's
+    /// bus. Ignored if the bus doesn't exist yet; playback asks again next frame.
+    pub fn play_track_audio(&mut self, track: usize, data: Arc<Vec<f32>>, start: usize, end: usize, gain: f32) -> bool {
+        let end = end.min(data.len());
+        let Some(bus) = self.buses.get_mut(track) else { return false };
+        if start >= end {
+            return true;
+        }
+        bus.audio.push(AudioVoice { data, pos: start, end, gain, env: 0.0, stopping: false });
+        true
+    }
+
+    /// Fade out every playing audio clip (transport stopped, seek, loop jump).
+    pub fn stop_track_audio(&mut self) {
+        for bus in &mut self.buses {
+            for v in &mut bus.audio {
+                v.stopping = true;
+            }
+        }
+    }
+
+    pub fn audio_voice_count(&self) -> usize {
+        self.buses.iter().map(|b| b.audio.len()).sum()
     }
 
     pub fn stop_track_note(&mut self, track: usize, pitch: u8) {
@@ -304,6 +371,11 @@ impl AudioEngine {
         self.synth.audition(sample);
     }
 
+    /// Stop sound previews (long loops and recordings would otherwise play to the end).
+    pub fn stop_audition(&mut self) {
+        self.synth.stop_auditions();
+    }
+
     pub fn stop_note(&mut self, pitch: u8) {
         self.synth.note_off(pitch);
     }
@@ -325,6 +397,7 @@ impl AudioEngine {
         for bus in &mut self.buses {
             bus.synth.all_notes_off();
         }
+        self.stop_track_audio();
     }
 
     pub fn next_sample(&mut self) -> f32 {
@@ -332,8 +405,15 @@ impl AudioEngine {
         let live_bus = self.live_track.filter(|&i| i < self.buses.len());
         let mut sum = if live_bus.is_none() { live } else { 0.0 };
         let (glide, decay) = (self.gain_glide, self.meter_decay);
+        let fade_step = 1.0 / (AUDIO_FADE_SECS * self.sample_rate).max(1.0);
         for (i, bus) in self.buses.iter_mut().enumerate() {
             let mut x = bus.synth.next_sample();
+            if !bus.audio.is_empty() {
+                for v in &mut bus.audio {
+                    x += v.next_sample(fade_step);
+                }
+                bus.audio.retain(|v| !v.done());
+            }
             if live_bus == Some(i) {
                 x += live;
             }
@@ -498,6 +578,27 @@ mod tests {
         eng.play_track_note(1, 60, 0.8, &InstrumentId::Piano, 1.0);
         assert!(energy(&mut eng, 4_410) < 1e-3);
         assert_eq!(eng.bus_levels()[1], 0.0);
+    }
+
+    #[test]
+    fn audio_clip_plays_on_its_bus_and_stops() {
+        let mut eng = AudioEngine::new(1_000.0);
+        let open = BusMix { fx: TrackEffects::default(), gain: 1.0 };
+        eng.sync_tracks(&[open], 120.0);
+        let data = Arc::new(vec![0.5_f32; 1_000]);
+        assert!(eng.play_track_audio(0, data.clone(), 100, 600, 1.0));
+        assert!(energy(&mut eng, 400) > 10.0);
+        // Runs out at `end` by itself.
+        let _ = energy(&mut eng, 200);
+        assert_eq!(eng.audio_voice_count(), 0);
+        // Stopping fades out within a few ms.
+        eng.play_track_audio(0, data, 0, 1_000, 1.0);
+        let _ = energy(&mut eng, 50);
+        eng.stop_track_audio();
+        let _ = energy(&mut eng, 20);
+        assert_eq!(eng.audio_voice_count(), 0);
+        // No bus: refused, so playback retries later.
+        assert!(!eng.play_track_audio(5, Arc::new(vec![1.0]), 0, 1, 1.0));
     }
 
     #[test]

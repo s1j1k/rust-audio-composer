@@ -43,6 +43,25 @@ impl Project {
         self.tracks.push(Track::new_drum(index));
     }
 
+    pub fn add_audio_track(&mut self) {
+        let index = self.tracks.len();
+        self.tracks.push(Track::new_audio(index));
+    }
+
+    /// Audio clips play at their recorded speed, so a tempo change makes them longer or
+    /// shorter in beats. Rescale them after the tempo goes from `old_bpm` to `self.bpm`.
+    pub fn refit_audio_clips(&mut self, old_bpm: f32) {
+        if old_bpm <= 0.0 || (old_bpm - self.bpm).abs() < 1e-6 {
+            return;
+        }
+        let factor = self.bpm as f64 / old_bpm as f64;
+        for clip in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            if clip.is_audio() {
+                clip.scale_time(factor);
+            }
+        }
+    }
+
     pub fn beats_per_second(&self) -> f64 {
         self.bpm as f64 / 60.0
     }
@@ -215,5 +234,22 @@ mod tests {
         let back: Project = serde_json::from_str(&json).unwrap();
         assert_eq!(back.tracks[1].lane(FxParam::Echo), p.tracks[1].lane(FxParam::Echo));
         assert_eq!(back.dj, p.dj);
+    }
+
+    #[test]
+    fn tempo_change_keeps_audio_clips_at_recorded_speed() {
+        let mut p = Project::default();
+        p.add_audio_track();
+        let src = crate::model::AudioSource { file: "x.wav".into(), duration_secs: 2.0, gain: 1.0, credit: None };
+        let clip = crate::model::NoteClip::new_audio(1, "a".into(), 4.0, src, p.beats_per_second());
+        p.tracks[2].add_clip(clip);
+        assert!((p.tracks[2].clips[0].visible_length() - 4.0).abs() < 1e-9);
+        p.bpm = 60.0;
+        p.refit_audio_clips(120.0);
+        let c = &p.tracks[2].clips[0];
+        assert!((c.visible_length() - 2.0).abs() < 1e-9); // still 2 seconds
+        assert_eq!(c.start_beat, 4.0);
+        assert!(!p.tracks[2].is_empty());
+        assert!(!p.tracks[2].is_drum());
     }
 }

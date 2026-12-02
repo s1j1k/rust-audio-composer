@@ -30,7 +30,14 @@
 - [ ] **Lower latency** — audio buffer-size setting, exclusive mode/ASIO, lock-free note queue into the audio thread
 - [ ] **Effects chain** — reverb, delay, EQ per track
 - [ ] **Audio export** — render project to WAV/MP3
-- [ ] **MIDI input** — support external MIDI keyboards via midir crate
+- [ ] **MIDI input / MIDI instrument tracks** — support external MIDI keyboards via the
+      midir crate (the "MIDI instrument" entry in Add track is disabled until then; needs a
+      MIDI keyboard to test with)
+- [x] **Audio tracks & audio clips** — record from the mic, drag/drop or paste sound files,
+      Freesound sound browser (loops / one-shots), clip gain, waveform, export
+- [ ] Audio clips: stereo, time-stretch to tempo (today they keep their speed), fades,
+      reverse, input monitoring with latency compensation, input device picker
+- [ ] Sampler **Pads** (trigger different sounds from pads, like a drum rack)
 - [ ] **MIDI file import/export**
 
 ## Timing
@@ -54,6 +61,22 @@
 
 ## Infrastructure
 
-- [ ] **Cross-platform CI** — GitHub Actions for macOS, Linux, Windows
+- [x] **Cross-platform CI** — GitHub Actions builds + tests Windows, macOS (arm64) and
+      Linux on every push; pushes to master publish the "snapshot" pre-release
+- [ ] **Test the macOS and Linux builds by hand** — only Windows has been tried. Check
+      audio output/input (CoreAudio, ALSA/PulseAudio/PipeWire), microphone permission
+      prompts on macOS, file dialogs and drag-and-drop on Wayland/X11, the phone remote
+- [ ] Signed / notarized builds (Windows SmartScreen, macOS Gatekeeper), app bundle /
+      installer (.msi, .dmg, AppImage), Intel Mac build
 - [ ] **Unit and integration tests** — audio engine, music theory, project serialization
 - [ ] **Plugin architecture** — VST/AU instrument plugins (long-term)
+
+## Future work
+
+- [ ] **Companion / native apps** — a native iOS/iPadOS (and Android) app instead of the
+      browser remote: Bluetooth LE MIDI, works without Wi-Fi, maybe a standalone sketchpad
+      that syncs ideas into desktop projects
+- [ ] Web build (egui runs in the browser via WASM; audio via WebAudio) for trying the app
+      without installing it
+- [ ] Larger stock instrument set — more drum kits and electronic / DnB / hip hop synths
+      from free, commercially-usable (CC0 / permissive) sources

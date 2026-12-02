@@ -150,6 +150,17 @@ fn edit_menu(app: &mut DAWApp, ui: &mut Ui) {
     if item(ui, "Add drum track", None, true) {
         app.add_new_track(true);
     }
+    if item(ui, "Add voice / audio track", None, true) {
+        app.add_audio_track();
+    }
+    ui.separator();
+    if item(ui, "Import audio file…", None, true) {
+        let target = app.audio_target_for_current();
+        app.import_audio_dialog(target);
+    }
+    if item(ui, "Sound browser (Freesound)…", None, true) {
+        app.show_sound_browser = true;
+    }
 }
 
 fn view_menu(app: &mut DAWApp, ui: &mut Ui) {

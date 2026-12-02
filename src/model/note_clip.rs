@@ -20,6 +20,28 @@ pub struct NoteClip {
     pub loop_end_beat: f64,
     /// Notes with `start_beat` relative to clip content origin (0).
     pub notes: Vec<Note>,
+    /// Set for an audio clip (an imported, recorded or Freesound sound that plays as-is,
+    /// unpitched). Audio clips have no notes; content position 0 is the file's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioSource>,
+}
+
+/// The sound file behind an audio clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioSource {
+    /// Path of the (mono WAV) copy in the audio folder.
+    pub file: String,
+    pub duration_secs: f64,
+    /// Clip gain (1 = as recorded).
+    #[serde(default = "unity")]
+    pub gain: f32,
+    /// Where the sound came from (Freesound sounds keep their licence and author).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<crate::library::SampleCredit>,
+}
+
+fn unity() -> f32 {
+    1.0
 }
 
 impl NoteClip {
@@ -35,7 +57,44 @@ impl NoteClip {
             loop_enabled: false,
             loop_end_beat: start_beat + 4.0,
             notes: Vec::new(),
+            audio: None,
         }
+    }
+
+    /// A clip playing `source` from its start, `beats_per_sec` long per second of audio.
+    pub fn new_audio(id: u64, name: String, start_beat: f64, source: AudioSource, beats_per_sec: f64) -> Self {
+        let len = (source.duration_secs * beats_per_sec).max(1.0 / 64.0);
+        let mut clip = Self::new(id, name, start_beat);
+        clip.content_length = len;
+        clip.source_length = len;
+        clip.loop_end_beat = start_beat + len;
+        clip.audio = Some(source);
+        clip
+    }
+
+    pub fn is_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
+    /// Audio clips: where playback at song `beat` is, if the clip is sounding there.
+    /// Returns `(pass, from_secs, to_secs)`: which loop pass (0 when not looping), the
+    /// position in the file, and where in the file this pass's window ends.
+    pub fn audio_position(&self, beat: f64, beats_per_sec: f64) -> Option<(u64, f64, f64)> {
+        self.audio.as_ref()?;
+        if beat < self.start_beat - 1e-9 || beat >= self.timeline_end() - 1e-9 || beats_per_sec <= 0.0 {
+            return None;
+        }
+        let len = self.visible_length();
+        let k = if self.loop_enabled && len > 1e-3 {
+            ((beat - self.start_beat) / len).floor().max(0.0)
+        } else {
+            0.0
+        };
+        let pass_start = self.start_beat + k * len;
+        let pass_end = (pass_start + len).min(self.timeline_end());
+        let from = self.trim_start + (beat - pass_start).max(0.0);
+        let to = self.trim_start + (pass_end - pass_start);
+        Some((k as u64, from / beats_per_sec, to / beats_per_sec))
     }
 
     pub fn from_legacy_notes(id: u64, notes: Vec<Note>) -> Self {
@@ -375,5 +434,49 @@ mod tests {
         assert!((c.notes[1].start_beat - 1.0).abs() < 1e-9);
         assert!((c.notes[1].duration_beats - 1.0).abs() < 1e-9);
         assert!((c.loop_end_beat - (8.0 + len * 0.5)).abs() < 1e-9);
+    }
+
+    fn audio_clip(start: f64, secs: f64) -> NoteClip {
+        let src = AudioSource { file: "x.wav".into(), duration_secs: secs, gain: 1.0, credit: None };
+        NoteClip::new_audio(9, "a".into(), start, src, 2.0) // 120 bpm
+    }
+
+    #[test]
+    fn audio_clip_length_and_position() {
+        let c = audio_clip(4.0, 2.0);
+        assert!((c.visible_length() - 4.0).abs() < 1e-9);
+        assert_eq!(c.audio_position(3.9, 2.0), None);
+        let (pass, from, to) = c.audio_position(5.0, 2.0).unwrap();
+        assert_eq!(pass, 0);
+        assert!((from - 0.5).abs() < 1e-9 && (to - 2.0).abs() < 1e-9);
+        assert_eq!(c.audio_position(8.0, 2.0), None);
+    }
+
+    #[test]
+    fn trimmed_looping_audio_clip_positions() {
+        let mut c = audio_clip(0.0, 2.0);
+        c.drag_left_edge(0.0, 1.0); // skip the first half second
+        c.drag_right_edge(3.0); // window is file 0.5 s .. 1.5 s, at beats 1..3
+        c.loop_enabled = true;
+        c.set_loop_end(6.0); // passes at 1, 3 and a half pass at 5
+        let (pass, from, to) = c.audio_position(4.5, 2.0).unwrap();
+        assert_eq!(pass, 1);
+        assert!((from - 1.25).abs() < 1e-9, "{from}");
+        assert!((to - 1.5).abs() < 1e-9);
+        // The last pass is cut off at the loop end.
+        let (pass, from, to) = c.audio_position(5.5, 2.0).unwrap();
+        assert_eq!(pass, 2);
+        assert!((from - 0.75).abs() < 1e-9, "{from}");
+        assert!((to - 1.0).abs() < 1e-9, "{to}");
+    }
+
+    #[test]
+    fn note_clips_have_no_audio_position_and_load_without_audio_field() {
+        let c = NoteClip::new(1, "n".into(), 0.0);
+        assert_eq!(c.audio_position(1.0, 2.0), None);
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("audio"));
+        let back: NoteClip = serde_json::from_str(&json).unwrap();
+        assert!(!back.is_audio());
     }
 }

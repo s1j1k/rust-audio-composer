@@ -115,17 +115,10 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
             let plus_rect = Rect::from_min_size(corner.min + Vec2::new(4.0, 1.0), Vec2::new(TRACK_HEADER_WIDTH - 8.0, RULER_HEIGHT - 2.0));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(plus_rect), |ui| {
                 ui.menu_button(egui::RichText::new("+ Add track").small(), |ui| {
-                    if ui.button("Melodic track").on_hover_text("Piano, bass, synths, sample instruments…").clicked() {
-                        app.add_new_track(false);
-                        ui.close_menu();
-                    }
-                    if ui.button("Drum track").on_hover_text("Drum kit with the step sequencer").clicked() {
-                        app.add_new_track(true);
-                        ui.close_menu();
-                    }
+                    crate::ui::audio_track::add_track_menu(app, ui);
                 })
                 .response
-                .on_hover_text("Add a melodic or drum track");
+                .on_hover_text("Add a voice/audio, instrument or drum track, or import sounds");
             });
         }
 
@@ -155,6 +148,7 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                 app.timeline_grid_origin_x = Some(grid_rect.min.x);
 
                 let painter = ui.painter_at(grid_rect);
+                app.timeline_drop_rows.clear();
                 draw_song_sections(app, &painter, grid_rect, true);
                 draw_beat_grid_lines(app, &painter, grid_rect, total_beats);
 
@@ -201,6 +195,7 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
 
                     // Registered before the clips so the clip bubbles sit on top and get
                     // their own clicks and right-clicks; the row only gets empty space.
+                    app.timeline_drop_rows.push((i, row_rect.intersect(ui.clip_rect())));
                     let row_response =
                         ui.interact(row_rect, ui.id().with(("track_row", i)), Sense::click());
                     draw_track_clips(app, ui, &painter, row_rect, i, grid_rect.min.x);
@@ -232,6 +227,8 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
                     );
                     draw_dj_row(app, ui, &painter, r, grid_rect.min.x);
                 }
+
+                draw_file_drop_hint(ui, grid_rect.intersect(ui.clip_rect()));
 
                 // After the rows, so a pinned ruler covers the track scrolled under it.
                 draw_time_ruler(app, &ui.painter_at(ruler_rect), ruler_rect, total_beats);
@@ -265,19 +262,21 @@ pub fn show_multi_track_timeline(app: &mut DAWApp, ui: &mut Ui) {
     // Add tracks right under the last one, where a new row will appear.
     ui.add_space(4.0);
     ui.horizontal(|ui| {
+        ui.menu_button(format!("{} Add track", ph::PLUS), |ui| crate::ui::audio_track::add_track_menu(app, ui))
+            .response
+            .on_hover_text("Voice/audio, virtual instrument, drum machine or sampler");
         if ui
-            .button("+ Melodic track")
-            .on_hover_text("Add a track for piano, bass, synths… below the others")
+            .button(format!("{} Import audio…", ph::FILE_AUDIO))
+            .on_hover_text("Add sound files as clips on new audio tracks (or drag them onto a track)")
             .clicked()
         {
-            app.add_new_track(false);
+            app.import_audio_dialog(crate::app::AudioTarget::NewTrack);
         }
-        if ui
-            .button("+ Drum track")
-            .on_hover_text("Add a drum track below the others (opens the step sequencer)")
-            .clicked()
-        {
-            app.add_new_track(true);
+        if ui.button(format!("{} Browse sounds", ph::MAGNIFYING_GLASS)).on_hover_text("Freesound loops, one-shots and effects, and your own sounds").clicked() {
+            app.show_sound_browser = true;
+        }
+        if app.audio_imports_pending > 0 {
+            ui.spinner();
         }
     });
 
@@ -508,11 +507,20 @@ fn draw_track_clips(
     let inner = row_rect.shrink2(Vec2::new(2.0, 6.0));
     let bw = beat_width(app);
 
+    draw_audio_take(app, painter, inner, track_index);
     if clips.is_empty() {
+        let audio = app.project.tracks[track_index].is_audio_track();
+        if app.audio_take.map(|(t, _)| t) == Some(track_index) {
+            return;
+        }
         painter.text(
             inner.center(),
             egui::Align2::CENTER_CENTER,
-            "empty — record or draw notes to create a clip",
+            if audio {
+                "empty — press Record to use the mic, or drop a sound file here"
+            } else {
+                "empty — record or draw notes to create a clip (or drop a sound file)"
+            },
             theme::font(theme::FONT_MD),
             Color32::from_rgba_unmultiplied(180, 180, 180, 80),
         );
@@ -561,6 +569,10 @@ fn draw_track_clips(
 
         let label = if is_recording {
             format!("● REC {}", if app.recording_overdub { "overdub" } else { "" })
+        } else if clip.is_audio() && clip.loop_enabled {
+            format!("↻ {} {}", ph::WAVEFORM, clip.name)
+        } else if clip.is_audio() {
+            format!("{} {}", ph::WAVEFORM, clip.name)
         } else if clip.loop_enabled {
             format!("↻ {}", clip.name)
         } else {
@@ -574,7 +586,11 @@ fn draw_track_clips(
             Color32::WHITE,
         );
 
-        draw_clip_note_preview(painter, &clip, clip_rect, color);
+        if clip.is_audio() {
+            draw_clip_waveform(app, painter, clip, clip_rect);
+        } else {
+            draw_clip_note_preview(painter, &clip, clip_rect, color);
+        }
 
         if clip.loop_enabled {
             let loop_x1 = x_from_beat(app, clip.loop_end_beat, inner.min.x);
@@ -593,7 +609,11 @@ fn draw_track_clips(
                     painter.rect_filled(rep, 5.0, dim);
                     dashed_outline(painter, rep, Color32::from_rgb(140, 235, 170));
                     let full = Rect::from_min_size(rep.min, Vec2::new(one, rep.height()));
-                    draw_clip_note_preview(&painter.with_clip_rect(rep), &clip, full, color);
+                    if clip.is_audio() {
+                        draw_clip_waveform(app, &painter.with_clip_rect(rep), clip, full);
+                    } else {
+                        draw_clip_note_preview(&painter.with_clip_rect(rep), &clip, full, color);
+                    }
                     rx += one;
                     n += 1;
                 }
@@ -611,6 +631,94 @@ fn draw_track_clips(
             interact_clip(app, ui, clip_rect, track_index, clip_idx, grid_origin_x, clip, bw);
         }
     }
+}
+
+/// An audio clip's waveform (mirrored peaks) under its name.
+fn draw_clip_waveform(app: &DAWApp, painter: &egui::Painter, clip: &crate::model::NoteClip, clip_rect: Rect) {
+    let Some(src) = &clip.audio else { return };
+    let area = Rect::from_min_max(
+        egui::pos2(clip_rect.min.x + 2.0, clip_rect.min.y + 17.0),
+        egui::pos2(clip_rect.max.x - 2.0, clip_rect.max.y - 2.0),
+    );
+    if area.width() < 2.0 || area.height() < 4.0 {
+        return;
+    }
+    let painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+    let Some(loaded) = crate::library::audio_files::get(&src.file, app.audio.sample_rate()) else {
+        let msg = match crate::library::audio_files::load_error(&src.file, app.audio.sample_rate()) {
+            Some(_) => "⚠ sound file missing",
+            None => "loading…",
+        };
+        painter.text(area.left_center(), egui::Align2::LEFT_CENTER, msg, theme::font(theme::FONT_XS), Color32::from_gray(220));
+        return;
+    };
+    let bps = app.project.beats_per_second().max(1e-6);
+    let secs_per_px = clip.visible_length() / bps / area.width() as f64;
+    let trim_secs = clip.trim_start / bps;
+    let mid = area.center().y;
+    let half = area.height() * 0.5;
+    let gain = src.gain;
+    // Only the columns on screen.
+    let vis = painter.clip_rect();
+    let x_from = vis.min.x.max(area.min.x).floor() as i32;
+    let x_to = vis.max.x.min(area.max.x).ceil() as i32;
+    let stroke = egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190));
+    for x in x_from..x_to {
+        let t0 = trim_secs + (x as f32 - area.min.x) as f64 * secs_per_px;
+        if t0 > src.duration_secs {
+            break;
+        }
+        let p = (loaded.peak_between(t0, t0 + secs_per_px) * gain).min(1.0);
+        let h = (p * half).max(0.5);
+        painter.line_segment([egui::pos2(x as f32 + 0.5, mid - h), egui::pos2(x as f32 + 0.5, mid + h)], stroke);
+    }
+}
+
+/// While a voice take records: a red box growing from where it started to the playhead.
+fn draw_audio_take(app: &DAWApp, painter: &egui::Painter, inner: Rect, track_index: usize) {
+    let Some((t, start)) = app.audio_take else { return };
+    if t != track_index {
+        return;
+    }
+    let x0 = x_from_beat(app, start, inner.min.x);
+    let x1 = x_from_beat(app, app.project.playhead_beat, inner.min.x).max(x0 + 4.0);
+    let r = Rect::from_min_max(egui::pos2(x0, inner.min.y), egui::pos2(x1, inner.max.y));
+    painter.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(220, 60, 70, 150));
+    painter.rect_stroke(r, 6.0, egui::Stroke::new(2.0_f32, Color32::from_rgb(255, 70, 70)));
+    let level = app.mic.as_ref().map(|m| m.level()).unwrap_or(0.0);
+    painter.text(
+        r.left_top() + Vec2::new(6.0, 4.0),
+        egui::Align2::LEFT_TOP,
+        format!("● REC {}", ph::MICROPHONE),
+        theme::font(theme::FONT_MD),
+        Color32::WHITE,
+    );
+    let h = (level.sqrt() * (r.height() - 20.0) * 0.5).max(1.0);
+    let mid = r.center().y + 7.0;
+    painter.rect_filled(
+        Rect::from_min_max(egui::pos2(x1 - 6.0, mid - h), egui::pos2(x1 - 2.0, mid + h)),
+        1.0,
+        Color32::WHITE,
+    );
+}
+
+/// While files are dragged over the window: show where they can go.
+fn draw_file_drop_hint(ui: &Ui, area: Rect) {
+    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+    if !hovering || area.width() < 10.0 {
+        return;
+    }
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("file_drop_hint")));
+    let r = area.shrink(6.0);
+    p.rect_filled(r, 8.0, Color32::from_rgba_unmultiplied(20, 20, 26, 170));
+    dashed_outline(&p, r, Color32::from_rgb(200, 200, 210));
+    p.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("{}  Drop an audio file on a track — or anywhere else for a new audio track", ph::MUSIC_NOTES_PLUS),
+        theme::font(theme::FONT_MD),
+        Color32::WHITE,
+    );
 }
 
 /// Opaque mix of `base` toward an RGB colour (`t` = 0 → base, 1 → colour).
@@ -951,6 +1059,13 @@ fn clip_context_menu(app: &mut DAWApp, ui: &mut Ui, track_index: usize, clip_idx
             }
         }
     });
+    let any_audio = app
+        .project
+        .tracks
+        .get(app.current_track)
+        .map(|t| app.selected_clip_indices().iter().any(|&i| t.clips.get(i).map(|c| c.is_audio()).unwrap_or(false)))
+        .unwrap_or(false);
+    if !any_audio {
     ui.menu_button("Speed", |ui| {
         for (label, speed) in [("Half speed", 0.5), ("Slower 5%", 1.0 / 1.05), ("Faster 5%", 1.05), ("Double speed", 2.0)] {
             if ui.button(label).clicked() {
@@ -971,13 +1086,15 @@ fn clip_context_menu(app: &mut DAWApp, ui: &mut Ui, track_index: usize, clip_idx
             }
         }
     });
+    }
     if ui.button("Split at playhead  (Ctrl+E)").clicked() {
         app.split_clips_at_playhead();
         ui.close_menu();
     }
-    if ui
-        .button(format!("Quantize to {}  (Ctrl+U)", crate::app::quantize_label(app.quantize_grid)))
-        .clicked()
+    if !any_audio
+        && ui
+            .button(format!("Quantize to {}  (Ctrl+U)", crate::app::quantize_label(app.quantize_grid)))
+            .clicked()
     {
         app.quantize_selected_clips();
         ui.close_menu();
@@ -988,7 +1105,8 @@ fn clip_context_menu(app: &mut DAWApp, ui: &mut Ui, track_index: usize, clip_idx
         app.toggle_loop();
         ui.close_menu();
     }
-    if ui
+    if !any_audio
+        && ui
         .add_enabled(n >= 2, egui::Button::new(format!("Merge {what} into one")))
         .on_disabled_hover_text("Ctrl+click or Shift+click more clips to merge them")
         .clicked()

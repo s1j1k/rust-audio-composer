@@ -107,6 +107,9 @@ fn render_track_buffer(
     }
     scheduled.sort_by_key(|(s, _, _, _)| *s);
 
+    // Audio clips are mixed in before the track's effects, like live playback.
+    let audio = render_audio_clips(project, index, sample_rate, output.len());
+
     let mut active: HashSet<u8> = HashSet::new();
     let mut event_idx = 0usize;
 
@@ -139,11 +142,49 @@ fn render_track_buffer(
             }
         }
         gain += (target_gain - gain) * gain_glide;
-        let dry = synth.next_sample();
+        let dry = synth.next_sample() + audio.as_ref().map(|a| a[i]).unwrap_or(0.0);
         *out = fx.process_track(dry, &cur_fx) * gain;
     }
 
     output
+}
+
+/// Every audio clip on track `index`, each loop pass at its place, at `sample_rate`.
+/// `None` when the track has no audio clips.
+fn render_audio_clips(project: &Project, index: usize, sample_rate: f32, len: usize) -> Option<Vec<f32>> {
+    let track = &project.tracks[index];
+    if !track.clips.iter().any(|c| c.is_audio()) {
+        return None;
+    }
+    let mut out = vec![0.0_f32; len];
+    let bps = project.beats_per_second();
+    let fade = ((0.004 * sample_rate) as usize).max(1);
+    for clip in &track.clips {
+        let Some(src) = &clip.audio else { continue };
+        let Some(loaded) = crate::library::audio_files::load_blocking(&src.file, sample_rate) else { continue };
+        let pass_len = clip.visible_length();
+        let mut pass_start = clip.start_beat;
+        let end = clip.timeline_end().min(project.total_beats);
+        let mut n = 0;
+        while pass_start < end - 1e-6 && n < 100_000 {
+            let Some((_, from, to)) = clip.audio_position(pass_start, bps) else { break };
+            let at = (pass_start / bps * sample_rate as f64) as usize;
+            let a = (from * sample_rate as f64) as usize;
+            let b = ((to * sample_rate as f64) as usize).min(loaded.data.len());
+            let count = b.saturating_sub(a);
+            for j in 0..count {
+                let Some(o) = out.get_mut(at + j) else { break };
+                let edge = (j.min(count - 1 - j) as f32 / fade as f32).min(1.0);
+                *o += loaded.data[a + j] * src.gain * edge;
+            }
+            if !clip.loop_enabled || pass_len < 1e-3 {
+                break;
+            }
+            pass_start += pass_len;
+            n += 1;
+        }
+    }
+    Some(out)
 }
 
 pub fn export_project_wav(
@@ -227,5 +268,26 @@ mod tests {
         let buf = render_project_to_buffer(&p, &[], sr, 0.8, &MasterEffects::default());
         let beat = |b: f64| (b * 0.5 * sr as f64) as usize;
         assert!(rms(&buf[beat(3.0)..beat(6.0)]) < rms(&buf[beat(0.5)..beat(1.5)]) * 0.02);
+    }
+
+    #[test]
+    fn audio_clips_are_in_the_mixdown_at_their_place() {
+        let rate = 8_000.0;
+        let file = "test://export-audio-clip.wav";
+        crate::library::audio_files::insert(file, rate, vec![0.5; 8_000]); // 1 s
+        let mut project = Project::default();
+        project.tracks[0].clips.clear();
+        project.tracks[1].muted = true;
+        project.total_beats = 8.0;
+        let src = crate::model::AudioSource { file: file.into(), duration_secs: 1.0, gain: 1.0, credit: None };
+        // At beat 2 (1 s in, 120 bpm), 2 beats long.
+        let bps = project.beats_per_second();
+        project.tracks[0].add_clip(NoteClip::new_audio(1, "a".into(), 2.0, src, bps));
+        let buf = render_audio_clips(&project, 0, rate, 8 * 4_000).unwrap();
+        assert_eq!(buf[4_000], 0.0); // before the clip (fade starts at 0)
+        assert!(buf[3_000].abs() < 1e-6);
+        assert!((buf[12_000] - 0.5).abs() < 1e-6);
+        assert!(buf[16_500].abs() < 1e-6); // after it
+        assert!(render_audio_clips(&project, 1, rate, 10).is_none());
     }
 }

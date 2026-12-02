@@ -10,6 +10,8 @@ mod drum_sequencer;
 pub mod drum_icons;
 pub mod grid;
 pub mod library_panel;
+pub mod sound_browser;
+pub mod audio_track;
 pub mod menu_bar;
 pub mod instrument_designer;
 pub mod waveform_editor;

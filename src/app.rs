@@ -72,6 +72,28 @@ pub struct ClipClipboard {
 
 const CLIP_CLIPBOARD_FORMAT: &str = "rust-audio-composer/clips@1";
 
+/// Where imported / downloaded sounds go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioTarget {
+    /// Onto this track (a drum track gets a new audio track instead).
+    Track(usize),
+    /// Onto a new audio track (one per sound).
+    NewTrack,
+}
+
+/// Sounds decoded and stored on a background thread, waiting to become clips.
+pub struct AudioImportJob {
+    pub target: AudioTarget,
+    pub at_beat: f64,
+    pub results: Vec<Result<ImportedSound, String>>,
+}
+
+pub struct ImportedSound {
+    pub name: String,
+    pub stored: crate::library::audio_files::StoredAudio,
+    pub credit: Option<crate::library::SampleCredit>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HeldNoteState {
     pub press_start: Instant,
@@ -271,6 +293,23 @@ pub struct DAWApp {
     pub remote_chain: bool,
     pub remote_chain_start: u8,
     pub designer: crate::ui::instrument_designer::DesignerState,
+
+    // ---- Audio clips / voice recording ----
+    /// Microphone, open while a voice take is armed or recording.
+    pub mic: Option<crate::audio::input::MicInput>,
+    /// Voice take in progress: `(track, start beat)`.
+    pub audio_take: Option<(usize, f64)>,
+    /// Audio clip passes already started this play-through: `(track, clip id, pass)`.
+    audio_passes_started: HashSet<(usize, u64, u64)>,
+    /// Tempo the audio clips' lengths currently match (they are rescaled when it changes).
+    audio_bpm: f32,
+    pub audio_import_tx: std::sync::mpsc::Sender<AudioImportJob>,
+    audio_import_rx: std::sync::mpsc::Receiver<AudioImportJob>,
+    pub audio_imports_pending: usize,
+    /// Track rows on the timeline (screen rects) from the last frame, for dropping files.
+    pub timeline_drop_rows: Vec<(usize, egui::Rect)>,
+    pub show_sound_browser: bool,
+    pub sound_browser: crate::ui::sound_browser::SoundBrowserUi,
 }
 
 impl Default for DAWApp {
@@ -285,6 +324,7 @@ impl DAWApp {
         // Build the engine at the device's real sample rate from the start, so samples are
         // decoded once at the right rate (and pitch).
         let sample_rate = probe_output_sample_rate().unwrap_or(44_100.0);
+        let (audio_import_tx, audio_import_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             project: Project::default(),
             audio: AudioEngine::new(sample_rate),
@@ -421,6 +461,17 @@ impl DAWApp {
             remote_chain: false,
             remote_chain_start: 36,
             designer: Default::default(),
+
+            mic: None,
+            audio_take: None,
+            audio_passes_started: HashSet::new(),
+            audio_bpm: 120.0,
+            audio_import_tx,
+            audio_import_rx,
+            audio_imports_pending: 0,
+            timeline_drop_rows: Vec::new(),
+            show_sound_browser: false,
+            sound_browser: Default::default(),
         };
 
         if open_audio {
@@ -433,6 +484,7 @@ impl DAWApp {
 
         app.sync_instrument_to_track();
         app.migrate_tracks();
+        app.audio_bpm = app.project.bpm;
         // `cargo run --release -- --remote` opens the phone keyboard server at launch.
         if open_audio && std::env::args().any(|a| a == "--remote") {
             app.show_remote = true;
@@ -664,7 +716,7 @@ impl DAWApp {
     /// The bubble on `track_idx` whose visible span contains `beat`, if any.
     fn clip_at_beat(&self, track_idx: usize, beat: f64) -> Option<usize> {
         self.project.tracks.get(track_idx)?.clips.iter().position(|c| {
-            beat >= c.start_beat - 0.001 && beat < c.start_beat + c.visible_length()
+            !c.is_audio() && beat >= c.start_beat - 0.001 && beat < c.start_beat + c.visible_length()
         })
     }
 
@@ -761,7 +813,23 @@ impl DAWApp {
                 self.paste_clips_at_playhead();
                 true
             }
-            _ => false,
+            _ => {
+                // A copied file path ("Copy as path" in Explorer, or a path typed out):
+                // paste the sound onto the selected track at the playhead.
+                let paths: Vec<std::path::PathBuf> = text
+                    .lines()
+                    .map(|l| l.trim().trim_matches('"').trim())
+                    .filter(|l| !l.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_file())
+                    .collect();
+                if paths.is_empty() {
+                    return false;
+                }
+                let target = self.audio_target_for_current();
+                self.import_audio_paths(paths, target, self.project.playhead_beat);
+                true
+            }
         }
     }
 
@@ -781,7 +849,14 @@ impl DAWApp {
         }
         let track_idx = self.current_track;
         let Some(track) = self.project.tracks.get(track_idx) else { return };
-        if track.is_drum() != payload.drum {
+        let all_audio = payload.clips.iter().all(|c| c.is_audio());
+        if all_audio && track.is_drum() {
+            self.status_message = None;
+            self.status_error =
+                Some("Audio clips go on a melodic or audio track, not a drum track.".to_string());
+            return;
+        }
+        if !all_audio && track.is_drum() != payload.drum {
             self.status_message = None;
             self.status_error = Some(if payload.drum {
                 "Those are drum clips: select a drum track to paste them.".to_string()
@@ -846,6 +921,11 @@ impl DAWApp {
         let bar = self.project.beats_per_bar().max(1.0);
         let clips: Vec<NoteClip> =
             idxs.iter().map(|&i| self.project.tracks[track_idx].clips[i].clone()).collect();
+        if clips.iter().any(|c| c.is_audio()) {
+            self.status_message = None;
+            self.status_error = Some("Audio clips can't be merged (only note clips).".to_string());
+            return;
+        }
         let merged = merge_clips(self.next_clip_id, &clips, bar);
         self.next_clip_id += 1;
         let id = merged.id;
@@ -951,6 +1031,7 @@ impl DAWApp {
         let playhead = self.project.playhead_beat;
         self.stop_playback_notes();
         self.project = project;
+        self.audio_bpm = self.project.bpm;
         self.project.playhead_beat = playhead.clamp(0.0, self.project.total_beats);
         self.selected_clip = None;
         self.selected_clip_ids.clear();
@@ -1133,6 +1214,9 @@ impl DAWApp {
         if let Some(track) = self.project.tracks.get_mut(self.current_track) {
             for &i in &idxs {
                 let c = &mut track.clips[i];
+                if c.is_audio() {
+                    continue; // audio plays at its recorded speed
+                }
                 let f = factor(c);
                 c.scale_time(f);
                 end = end.max(c.timeline_end());
@@ -1264,6 +1348,9 @@ impl DAWApp {
 
     /// Recording target: overdub into the bubble under the playhead, or start a new one.
     fn ensure_recording_clip(&mut self) -> Option<(usize, usize)> {
+        if self.audio_take.is_some() {
+            return None; // a voice take records sound, not notes
+        }
         let track_idx = self.current_track;
         if self.recording_clip.is_none() {
             let beat = self.project.playhead_beat;
@@ -1292,6 +1379,16 @@ impl DAWApp {
     pub fn start_recording(&mut self) {
         if self.recording || self.count_in_target.is_some() {
             return;
+        }
+        if self.current_track_is_audio() && self.mic.is_none() {
+            match crate::audio::input::MicInput::open() {
+                Ok(mic) => self.mic = Some(mic),
+                Err(e) => {
+                    self.status_message = None;
+                    self.status_error = Some(e);
+                    return;
+                }
+            }
         }
         if self.playing || self.sequencer_context_active() {
             self.begin_take();
@@ -1390,7 +1487,12 @@ impl DAWApp {
         self.recording = true;
         self.recording_clip = None;
         self.recording_since = Some(Instant::now());
-        if self.sequencer_context_active() {
+        if self.current_track_is_audio() && self.mic.is_some() {
+            if let Some(mic) = &self.mic {
+                mic.start();
+            }
+            self.audio_take = Some((self.current_track, self.project.playhead_beat));
+        } else if self.sequencer_context_active() {
             self.ensure_sequencer_recording_clip();
         } else {
             self.ensure_recording_clip();
@@ -1408,11 +1510,14 @@ impl DAWApp {
             self.recording_started_transport = false;
             self.stop_playback_notes();
             self.project.playhead_beat = target;
+            self.mic = None;
             return;
         }
         if !self.recording {
+            self.mic = None;
             return;
         }
+        self.finish_audio_take();
         // Notes still held: give them their final length now, and detach them from the
         // take so releasing the key later doesn't edit the finished bubble.
         let mut closing: Vec<(u8, HeldNoteState)> = Vec::new();
@@ -1452,6 +1557,11 @@ impl DAWApp {
     /// take is visible as it is played.
     fn update_recording_live(&mut self) {
         if !self.recording {
+            return;
+        }
+        if self.audio_take.is_some() {
+            let end = self.project.playhead_beat + self.project.beats_per_bar();
+            self.extend_project_to(end);
             return;
         }
         let beat = self.project.playhead_beat;
@@ -1707,7 +1817,7 @@ impl DAWApp {
             if let Some(i) = track
                 .clips
                 .iter()
-                .position(|c| beat >= c.start_beat - 1e-6 && beat < c.timeline_end() - 1e-6)
+                .position(|c| !c.is_audio() && beat >= c.start_beat - 1e-6 && beat < c.timeline_end() - 1e-6)
             {
                 return i;
             }
@@ -1716,7 +1826,7 @@ impl DAWApp {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
-                    !c.loop_enabled && c.start_beat <= beat && c.timeline_end() >= beat - bar
+                    !c.is_audio() && !c.loop_enabled && c.start_beat <= beat && c.timeline_end() >= beat - bar
                 })
                 .max_by(|a, b| a.1.start_beat.total_cmp(&b.1.start_beat))
                 .map(|(i, _)| i);
@@ -1752,7 +1862,7 @@ impl DAWApp {
     /// Delete a track straight away if it's empty, otherwise ask for confirmation first.
     pub fn request_delete_track(&mut self, index: usize) {
         let Some(track) = self.project.tracks.get(index) else { return };
-        if track.clips.iter().all(|c| c.notes.is_empty()) {
+        if track.is_empty() {
             self.delete_track(index);
         } else {
             self.pending_track_delete = Some(index);
@@ -2000,8 +2110,10 @@ impl DAWApp {
             for ((track, pitch), _) in self.playback_notes_active.drain() {
                 eng.stop_track_note(track, pitch);
             }
+            eng.stop_track_audio();
         }
         self.playback_events_done.clear();
+        self.audio_passes_started.clear();
     }
 
     pub fn update_playback(&mut self) {
@@ -2091,6 +2203,8 @@ impl DAWApp {
                 }
             }
         }
+
+        self.play_audio_clips(beat);
 
         // Note-offs: each sounding pitch stops at the end of the note that started it.
         let ended: Vec<(usize, u8)> = self
@@ -2250,6 +2364,7 @@ impl DAWApp {
         self.finish_recording();
         self.stop_playback();
         self.project = Project::default();
+        self.audio_bpm = self.project.bpm;
         self.migrate_tracks();
         self.project_file_path = None;
         self.saved_snapshot = self.project.clone();
@@ -2365,6 +2480,7 @@ impl DAWApp {
 
     fn apply_saved_project(&mut self, saved: SavedProject) {
         self.project = saved.project;
+        self.audio_bpm = self.project.bpm;
         self.history = None; // a freshly loaded project starts a new undo history
         self.custom_instruments = saved.custom_instruments;
         self.saved_drum_patterns = saved.drum_patterns;
@@ -3048,6 +3164,253 @@ impl DAWApp {
     }
 }
 
+// ---- Audio clips: import, recording, playback ----------------------------------------
+
+impl DAWApp {
+    pub fn current_track_is_audio(&self) -> bool {
+        self.project.tracks.get(self.current_track).map(|t| t.is_audio_track()).unwrap_or(false)
+    }
+
+    /// Where a sound added "here" goes: the selected track unless it's a drum track.
+    pub fn audio_target_for_current(&self) -> AudioTarget {
+        match self.project.tracks.get(self.current_track) {
+            Some(t) if !t.is_drum() => AudioTarget::Track(self.current_track),
+            _ => AudioTarget::NewTrack,
+        }
+    }
+
+    /// Add a voice / audio track at the bottom and select it.
+    pub fn add_audio_track(&mut self) -> usize {
+        self.project.add_audio_track();
+        let idx = self.project.tracks.len() - 1;
+        self.select_track(idx);
+        self.selected_clip = None;
+        self.bottom_keyboard = false;
+        self.sync_sequencer_visibility();
+        idx
+    }
+
+    /// Pick sound files and import them (onto `target`, at the playhead).
+    pub fn import_audio_dialog(&mut self, target: AudioTarget) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Import audio")
+            .add_filter("Audio", crate::library::audio_files::AUDIO_EXTENSIONS)
+            .pick_files();
+        if let Some(paths) = picked {
+            self.import_audio_paths(paths, target, self.project.playhead_beat);
+        }
+    }
+
+    /// Decode and store sound files on a background thread; they become clips (one
+    /// after another from `at_beat`) when ready.
+    pub fn import_audio_paths(&mut self, paths: Vec<std::path::PathBuf>, target: AudioTarget, at_beat: f64) {
+        use crate::library::audio_files;
+        let (audio, other): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| audio_files::is_audio_path(p));
+        if let Some(p) = other.first() {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            self.status_message = None;
+            self.status_error = Some(if ext == "mid" || ext == "midi" {
+                "MIDI files can't be imported yet (it's on the to-do list).".to_string()
+            } else {
+                format!(
+                    "Can't import {} — supported audio: {}",
+                    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                    audio_files::AUDIO_EXTENSIONS.join(", ")
+                )
+            });
+        }
+        if audio.is_empty() {
+            return;
+        }
+        let rate = self.audio.sample_rate();
+        let tx = self.audio_import_tx.clone();
+        self.audio_imports_pending += 1;
+        self.status_error = None;
+        self.status_message = Some(format!(
+            "Importing {} sound file{}…",
+            audio.len(),
+            if audio.len() == 1 { "" } else { "s" }
+        ));
+        std::thread::spawn(move || {
+            let results = audio
+                .iter()
+                .map(|p| {
+                    let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Audio".into());
+                    audio_files::import_file(p, rate)
+                        .map(|stored| ImportedSound { name: name.clone(), stored, credit: None })
+                        .map_err(|e| format!("{name}: {e}"))
+                })
+                .collect();
+            let _ = tx.send(AudioImportJob { target, at_beat, results });
+        });
+    }
+
+    fn poll_audio_imports(&mut self) {
+        while let Ok(job) = self.audio_import_rx.try_recv() {
+            self.audio_imports_pending = self.audio_imports_pending.saturating_sub(1);
+            let mut at = job.at_beat;
+            let mut target = job.target;
+            let mut added = 0;
+            let mut errors = Vec::new();
+            for r in job.results {
+                match r {
+                    Ok(sound) => {
+                        if let Some(track) = self.add_audio_clip(sound, target, at) {
+                            added += 1;
+                            if job.target != AudioTarget::NewTrack {
+                                // More files on the same track follow each other.
+                                target = AudioTarget::Track(track);
+                                if let Some(end) = self.project.tracks[track]
+                                    .clips
+                                    .iter()
+                                    .filter(|c| c.is_audio())
+                                    .map(|c| c.timeline_end())
+                                    .filter(|&e| e > at)
+                                    .reduce(f64::max)
+                                {
+                                    at = end;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            if errors.is_empty() {
+                self.status_error = None;
+                self.status_message = Some(format!("Added {added} audio clip{}", if added == 1 { "" } else { "s" }));
+            } else {
+                self.status_message = None;
+                self.status_error = Some(format!("Couldn't import: {}", errors.join("; ")));
+            }
+        }
+    }
+
+    /// Put a stored sound on the timeline as a clip. Returns the track it went on.
+    pub fn add_audio_clip(&mut self, sound: ImportedSound, target: AudioTarget, at_beat: f64) -> Option<usize> {
+        if self.recording || self.count_in_target.is_some() {
+            self.status_error = Some("Stop recording first.".to_string());
+            return None;
+        }
+        let track_idx = match target {
+            AudioTarget::Track(i) if self.project.tracks.get(i).map(|t| !t.is_drum()).unwrap_or(false) => i,
+            _ => self.add_audio_track(),
+        };
+        let source = crate::model::AudioSource {
+            file: sound.stored.path.to_string_lossy().to_string(),
+            duration_secs: sound.stored.duration_secs,
+            gain: 1.0,
+            credit: sound.credit,
+        };
+        let id = self.next_clip_id;
+        self.next_clip_id += 1;
+        let clip = NoteClip::new_audio(id, sound.name, at_beat.max(0.0), source, self.project.beats_per_second());
+        let end = clip.timeline_end();
+        self.project.tracks[track_idx].add_clip(clip);
+        self.extend_project_to(end);
+        self.select_track(track_idx);
+        self.selected_clip_ids.clear();
+        self.selected_clip = self.project.tracks[track_idx].clips.iter().position(|c| c.id == id);
+        self.stop_playback_notes(); // lets the new clip start if the playhead is inside it
+        Some(track_idx)
+    }
+
+    /// Stop the voice take: save what the microphone heard and add it as a clip.
+    fn finish_audio_take(&mut self) {
+        let Some((track, start)) = self.audio_take.take() else { return };
+        let Some(mic) = self.mic.take() else { return };
+        let data = mic.stop();
+        let rate = mic.sample_rate;
+        drop(mic);
+        if (data.len() as f32) < rate * 0.05 {
+            self.status_error = Some("The take was empty (no sound from the microphone).".to_string());
+            return;
+        }
+        let n = self.project.tracks.get(track).map(|t| t.clips.len() + 1).unwrap_or(1);
+        let name = format!("Take {n}");
+        match crate::library::audio_files::store(&name, &data, rate, self.audio.sample_rate()) {
+            Ok(stored) => {
+                // `recording` is still set while the take closes; add the clip directly.
+                let source = crate::model::AudioSource {
+                    file: stored.path.to_string_lossy().to_string(),
+                    duration_secs: stored.duration_secs,
+                    gain: 1.0,
+                    credit: None,
+                };
+                let id = self.next_clip_id;
+                self.next_clip_id += 1;
+                let clip = NoteClip::new_audio(id, name, start, source, self.project.beats_per_second());
+                let end = clip.timeline_end();
+                if let Some(t) = self.project.tracks.get_mut(track) {
+                    t.add_clip(clip);
+                    if track == self.current_track {
+                        self.selected_clip_ids.clear();
+                        self.selected_clip = t.clips.iter().position(|c| c.id == id);
+                    }
+                }
+                self.extend_project_to(end);
+                // Don't replay the take on top of itself straight away.
+                let k = (track, id, 0);
+                self.audio_passes_started.insert(k);
+                self.status_message = Some(format!("Recorded {:.1} s", stored.duration_secs));
+            }
+            Err(e) => self.status_error = Some(format!("Couldn't save the recording: {e}")),
+        }
+    }
+
+    /// Start audio clips the playhead has entered (from where it is in them, so
+    /// starting playback mid-clip works).
+    fn play_audio_clips(&mut self, beat: f64) {
+        let rate = self.audio.sample_rate();
+        let bps = self.project.beats_per_second();
+        let Ok(mut eng) = self.audio_engine.lock() else { return };
+        for (ti, track) in self.project.tracks.iter().enumerate() {
+            if track.muted {
+                continue;
+            }
+            for clip in &track.clips {
+                let Some(src) = &clip.audio else { continue };
+                let Some((pass, from, to)) = clip.audio_position(beat, bps) else { continue };
+                let key = (ti, clip.id, pass);
+                if self.audio_passes_started.contains(&key) {
+                    continue;
+                }
+                // Still loading: try again next frame (it then starts mid-clip).
+                let Some(loaded) = crate::library::audio_files::get(&src.file, rate) else { continue };
+                let start = (from * rate as f64) as usize;
+                let end = (to * rate as f64).ceil() as usize;
+                if eng.play_track_audio(ti, loaded.data.clone(), start, end, src.gain) {
+                    self.audio_passes_started.insert(key);
+                }
+            }
+        }
+    }
+
+    /// Files dropped on the window: onto the track row under the pointer (at that beat,
+    /// on the grid), else onto new audio tracks at the playhead.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let (dropped, pos) = ctx.input(|i| {
+            (
+                i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
+                i.pointer.latest_pos(),
+            )
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let row = pos.and_then(|p| self.timeline_drop_rows.iter().find(|(_, r)| r.contains(p)).copied());
+        match (row, self.timeline_grid_origin_x, pos) {
+            (Some((track, _)), Some(origin), Some(p)) => {
+                let raw = crate::ui::grid::beat_from_x(self, p.x, origin).max(0.0);
+                let g = crate::ui::grid::grid_subdivision_beats(self.timeline_zoom);
+                let beat = (raw / g).round() * g;
+                self.import_audio_paths(dropped, AudioTarget::Track(track), beat);
+            }
+            _ => self.import_audio_paths(dropped, AudioTarget::NewTrack, self.project.playhead_beat),
+        }
+    }
+}
+
 impl eframe::App for DAWApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.window_title.is_empty() {
@@ -3061,6 +3424,12 @@ impl eframe::App for DAWApp {
         self.update_window_title(ctx);
         self.sync_sequencer_visibility();
         self.preload_track_library_instruments();
+        if (self.project.bpm - self.audio_bpm).abs() > 1e-6 {
+            self.project.refit_audio_clips(self.audio_bpm);
+            self.audio_bpm = self.project.bpm;
+        }
+        self.poll_audio_imports();
+        self.handle_dropped_files(ctx);
         self.update_playback();
         self.update_count_in();
         self.update_metronome();
@@ -3130,6 +3499,7 @@ impl eframe::App for DAWApp {
         crate::ui::show_delete_track_confirm(self, ctx);
         crate::ui::menu_bar::show_unsaved_prompt(self, ctx);
         crate::ui::library_panel::show_library_window(self, ctx);
+        crate::ui::sound_browser::show_sound_browser_window(self, ctx);
 
         if self.show_remote {
             let mut show = self.show_remote;
@@ -3548,7 +3918,16 @@ pub fn split_clip(clip: &NoteClip, at: f64, left_id: u64, right_id: u64) -> Opti
     if at <= clip.start_beat + 1e-6 || at >= clip.timeline_end() - 1e-6 {
         return None;
     }
-    let flat = if clip.loop_enabled {
+    let flat = if clip.is_audio() {
+        // Audio can't be "written out" like notes: split inside the first pass only.
+        if clip.loop_enabled && at > clip.start_beat + clip.visible_length() - 1e-6 {
+            return None;
+        }
+        let mut c = clip.clone();
+        c.loop_enabled = false;
+        c.loop_end_beat = c.start_beat + c.visible_length();
+        c
+    } else if clip.loop_enabled {
         // Same notes at the same times, without the loop.
         let mut m = merge_clips(clip.id, std::slice::from_ref(clip), 1.0);
         m.name = clip.name.clone();

@@ -1,5 +1,6 @@
-//! Minimal Freesound APIv2 client: search single-note instrument samples, list a pack,
-//! and download the high-quality preview of a sound.
+//! Minimal Freesound APIv2 client: search single-note instrument samples (for the
+//! sampler) or any sound (loops, one-shots, vocals, effects for audio clips), list a
+//! pack, and download the high-quality preview of a sound.
 //!
 //! Uses the user's own API key (https://freesound.org/apiv2/apply). Freesound's terms
 //! allow free use for non-commercial purposes and forbid sharing keys, so the key is
@@ -40,13 +41,30 @@ pub enum LicenseFilter {
     CommercialOk,
 }
 
+/// What kind of sounds to search for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SearchScope {
+    /// Single recorded notes for building sampler instruments.
+    InstrumentNotes,
+    /// Any sound to use as an audio clip.
+    Sounds { loops: LoopFilter, max_secs: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopFilter {
+    Any,
+    OneShots,
+    Loops,
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchOptions {
     pub query: String,
     pub license: LicenseFilter,
-    /// Only sounds where Freesound detected a note.
+    /// Only sounds where Freesound detected a note (instrument notes only).
     pub detected_note_only: bool,
     pub page: u32,
+    pub scope: SearchScope,
 }
 
 pub struct SearchPage {
@@ -56,15 +74,30 @@ pub struct SearchPage {
 
 /// The `filter` parameter: Freesound's "Instrument samples" category, single events,
 /// no loops, short files.
+/// Sounds mode: anything, optionally only loops or only one-shots, up to a length.
 pub fn build_filter(opts: &SearchOptions) -> String {
-    let mut f = vec![
-        "category:\"Instrument samples\"".to_string(),
-        "loopable:false".to_string(),
-        "duration:[0.05 TO 12]".to_string(),
-    ];
-    if opts.detected_note_only {
-        f.push("note_confidence:[0.5 TO *]".to_string());
-    }
+    let mut f = match opts.scope {
+        SearchScope::InstrumentNotes => {
+            let mut f = vec![
+                "category:\"Instrument samples\"".to_string(),
+                "loopable:false".to_string(),
+                "duration:[0.05 TO 12]".to_string(),
+            ];
+            if opts.detected_note_only {
+                f.push("note_confidence:[0.5 TO *]".to_string());
+            }
+            f
+        }
+        SearchScope::Sounds { loops, max_secs } => {
+            let mut f = vec![format!("duration:[0.02 TO {}]", max_secs.max(0.5).round())];
+            match loops {
+                LoopFilter::Any => {}
+                LoopFilter::OneShots => f.push("loopable:false".to_string()),
+                LoopFilter::Loops => f.push("loopable:true".to_string()),
+            }
+            f
+        }
+    };
     match opts.license {
         LicenseFilter::Cc0 => f.push("license:\"Creative Commons 0\"".to_string()),
         LicenseFilter::CommercialOk => {
@@ -240,8 +273,16 @@ mod tests {
             license: LicenseFilter::Cc0,
             detected_note_only: true,
             page: 1,
+            scope: SearchScope::InstrumentNotes,
         };
         let f = build_filter(&opts);
+        let sounds = SearchOptions {
+            scope: SearchScope::Sounds { loops: LoopFilter::Loops, max_secs: 60.0 },
+            ..opts.clone()
+        };
+        let sf = build_filter(&sounds);
+        assert!(sf.contains("loopable:true") && sf.contains("duration:[0.02 TO 60]"));
+        assert!(!sf.contains("Instrument samples") && !sf.contains("note_confidence"));
         assert!(f.contains("category:\"Instrument samples\""));
         assert!(f.contains("loopable:false"));
         assert!(f.contains("license:\"Creative Commons 0\""));

@@ -4,6 +4,7 @@ pub mod drum_sources;
 pub mod drum_kits;
 pub mod drums;
 pub mod genre_synth;
+pub mod input;
 pub mod multisample;
 pub mod note_render;
 pub mod effects;
