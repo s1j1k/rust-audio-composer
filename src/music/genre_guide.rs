@@ -140,6 +140,32 @@ pub fn guide(genre: Genre) -> GenreGuide {
             ],
             source: None,
         },
+        Genre::Electronic => GenreGuide {
+            genre,
+            bpm: (118.0, 124.0, 132.0),
+            feel: "Steady four-on-the-floor. House sits around 120–126, techno 125–135,                    electro and synthwave slower (100–118).",
+            suggested_key: "Minor keys suit most of it: A minor, F minor, G minor.",
+            structure: &[
+                "Everything moves in 8, 16 and 32-bar blocks; change something every 8 bars.",
+                "Intro (drums only) 16–32, build 8–16, drop 16–32, breakdown 16, drop, outro.",
+                "Build tension by filtering things in and out rather than adding new parts.",
+            ],
+            drums: &[
+                "Kick on every beat; clap or snare on 2 and 4.",
+                "Open hat on every off-beat ('and'); closed hats on 1/16 notes for drive.",
+                "Techno: rumbling kick and sparse percussion; house: swing the hats a little.",
+            ],
+            harmony: &[
+                "One or two chords looped for a long time is normal; minor 7th and 9th stabs.",
+                "Acid basslines: one note repeated, with octave jumps and accents (velocity).",
+            ],
+            progressions: &[
+                ("Deep house", &["i", "iv"], "Two minor-seventh stabs, back and forth."),
+                ("Anthem", &["vi", "IV", "I", "V"], "Big-room / trance build-and-drop loop."),
+                ("Dark techno", &["i", "VI"], "Hypnotic minor loop."),
+            ],
+            source: None,
+        },
         Genre::Classical => GenreGuide {
             genre,
             bpm: (60.0, 90.0, 120.0),

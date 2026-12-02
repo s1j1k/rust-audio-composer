@@ -323,7 +323,9 @@ impl DAWApp {
     pub(crate) fn build(open_audio: bool) -> Self {
         // Build the engine at the device's real sample rate from the start, so samples are
         // decoded once at the right rate (and pitch).
-        let sample_rate = probe_output_sample_rate().unwrap_or(44_100.0);
+        // Tests (`open_audio = false`) never touch the sound card: CI machines have none,
+        // and probing one there crashed the Windows test run.
+        let sample_rate = if open_audio { probe_output_sample_rate() } else { None }.unwrap_or(44_100.0);
         let (audio_import_tx, audio_import_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             project: Project::default(),

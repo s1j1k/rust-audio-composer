@@ -58,14 +58,32 @@ impl Base {
 fn base_rules() -> Vec<(&'static [&'static str], Base)> {
     use GenrePreset::*;
     vec![
+        (&["drill 808", "drill bass", "uk drill"], Base::Preset(DrillBass808)),
         (&["808"], Base::Preset(Bass808)),
+        (&["acid", "303", "tb-303", "squelch", "squelchy"], Base::Preset(AcidBass)),
+        (&["wobble", "dubstep", "wub"], Base::Preset(WobbleBass)),
+        (&["neuro", "neurofunk", "neuro bass"], Base::Preset(NeuroBass)),
+        (&["growl", "fm bass", "fm growl"], Base::Preset(FmGrowl)),
+        (&["hoover", "mentasm"], Base::Preset(HooverLead)),
+        (&["rave stab", "rave"], Base::Preset(RaveStab)),
+        (&["supersaw", "trance lead", "edm lead", "big room"], Base::Preset(SupersawLead)),
+        (&["deep house bass", "house bass"], Base::Preset(DeepHouseBass)),
+        (&["house stab", "house chord", "house chords"], Base::Preset(HouseStab)),
+        (&["arp", "arpeggio", "arpeggiated"], Base::Preset(ArpPluck)),
+        (&["analog pad", "analogue pad", "synthwave pad", "warm pad"], Base::Preset(AnalogPad)),
+        (&["choir", "vocal pad", "voices", "ooh", "aah"], Base::Preset(ChoirPad)),
+        (&["vibes", "vibraphone", "marimba", "mallet"], Base::Preset(JazzVibes)),
+        (&["whistle", "g-funk", "gfunk", "g funk", "west coast lead"], Base::Preset(GFunkLead)),
+        (&["brass stab", "horn stab", "soul brass"], Base::Preset(BrassStab)),
+        (&["lofi keys", "lo-fi keys", "wurli", "wurlitzer"], Base::Preset(LofiKeys)),
+        (&["trap lead", "synth lead", "lead"], Base::Preset(TrapLead)),
         (&["reese"], Base::Preset(ReeseBass)),
         (&["garage bass", "2-step bass", "2step bass", "ukg bass", "speed garage bass"], Base::Preset(GarageBass)),
         (&["boom bap bass", "boombap bass", "hip hop bass", "hip-hop bass", "hiphop bass"], Base::Preset(BoomBapBass)),
         (&["sub bass", "sub-bass", "subbass", "sub"], Base::Preset(SubBass)),
         (&["organ stab", "garage organ", "m1 organ", "ukg organ", "house organ"], Base::Preset(GarageOrgan)),
         (&["chord stab", "stab", "2-step", "2step", "two step"], Base::Preset(TwoStepStab)),
-        (&["rhodes", "electric piano", "e-piano", "epiano", "wurli", "wurlitzer", "neo soul", "neo-soul", "lofi keys", "lo-fi keys"], Base::Preset(DustyRhodes)),
+        (&["rhodes", "electric piano", "e-piano", "epiano", "neo soul", "neo-soul"], Base::Preset(DustyRhodes)),
         (&["bell", "bells", "glock", "glockenspiel", "music box", "celesta", "chime"], Base::Preset(TrapBell)),
         (&["pizzicato", "pizz", "plucked strings"], Base::Preset(Pizzicato)),
         (&["guitar", "acoustic", "nylon"], Base::Sample(SampleKind::Guitar)),
@@ -95,6 +113,9 @@ fn genre_default(lower: &str, wants_bass: bool) -> Option<(Base, &'static str)> 
     }
     if has(&["hip hop", "hip-hop", "hiphop", "boom bap", "boombap", "lofi", "lo-fi", "soul"]) {
         return Some((Base::Preset(if wants_bass { BoomBapBass } else { DustyRhodes }), "hip hop"));
+    }
+    if has(&["house", "techno", "edm", "electronic", "trance", "electro", "synthwave", "rave"]) {
+        return Some((Base::Preset(if wants_bass { DeepHouseBass } else { HouseStab }), "electronic"));
     }
     if has(&["classical", "baroque", "romantic", "film score"]) {
         return Some((Base::Preset(ChamberStrings), "classical"));
@@ -615,6 +636,10 @@ mod tests {
         assert_eq!(detect_base("dusty lofi rhodes").0, Base::Preset(GenrePreset::DustyRhodes));
         assert_eq!(detect_base("bright UK garage organ stab").0, Base::Preset(GenrePreset::GarageOrgan));
         assert_eq!(detect_base("trap bass").0, Base::Preset(GenrePreset::Bass808));
+        assert_eq!(detect_base("squelchy acid bassline").0, Base::Preset(GenrePreset::AcidBass));
+        assert_eq!(detect_base("uk drill 808 that slides").0, Base::Preset(GenrePreset::DrillBass808));
+        assert_eq!(detect_base("neuro bass for dnb").0, Base::Preset(GenrePreset::NeuroBass));
+        assert_eq!(detect_base("deep house").0, Base::Preset(GenrePreset::HouseStab));
         assert_eq!(detect_base("dnb bass, rolling").0, Base::Preset(GenrePreset::ReeseBass));
         assert_eq!(detect_base("soft felt piano").0, Base::Sample(SampleKind::Piano));
         assert_eq!(detect_base("lush cinematic strings").0, Base::Preset(GenrePreset::ChamberStrings));

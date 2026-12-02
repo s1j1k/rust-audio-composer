@@ -65,6 +65,8 @@ pub enum Genre {
     HipHop,
     DrumAndBass,
     Garage,
+    /// House, techno, electro, synthwave, EDM.
+    Electronic,
     Classical,
 }
 
@@ -75,6 +77,7 @@ impl Genre {
             Self::HipHop => "Hip Hop",
             Self::DrumAndBass => "Drum & Bass",
             Self::Garage => "UK Garage",
+            Self::Electronic => "Electronic",
             Self::Classical => "Classical",
         }
     }
@@ -85,6 +88,7 @@ impl Genre {
             Self::HipHop,
             Self::DrumAndBass,
             Self::Garage,
+            Self::Electronic,
             Self::Classical,
         ]
     }
@@ -107,6 +111,24 @@ pub enum GenrePreset {
     GarageBass,
     ChamberStrings,
     Pizzicato,
+    DrillBass808,
+    ChoirPad,
+    TrapLead,
+    LofiKeys,
+    JazzVibes,
+    GFunkLead,
+    BrassStab,
+    NeuroBass,
+    FmGrowl,
+    HooverLead,
+    RaveStab,
+    SupersawLead,
+    AcidBass,
+    HouseStab,
+    AnalogPad,
+    ArpPluck,
+    WobbleBass,
+    DeepHouseBass,
 }
 
 impl GenrePreset {
@@ -125,6 +147,24 @@ impl GenrePreset {
             Self::GarageBass,
             Self::ChamberStrings,
             Self::Pizzicato,
+            Self::DrillBass808,
+            Self::ChoirPad,
+            Self::TrapLead,
+            Self::LofiKeys,
+            Self::JazzVibes,
+            Self::GFunkLead,
+            Self::BrassStab,
+            Self::NeuroBass,
+            Self::FmGrowl,
+            Self::HooverLead,
+            Self::RaveStab,
+            Self::SupersawLead,
+            Self::AcidBass,
+            Self::HouseStab,
+            Self::AnalogPad,
+            Self::ArpPluck,
+            Self::WobbleBass,
+            Self::DeepHouseBass,
         ]
     }
 
@@ -143,6 +183,24 @@ impl GenrePreset {
             Self::GarageBass => "Garage Bass",
             Self::ChamberStrings => "Chamber Strings",
             Self::Pizzicato => "Pizzicato",
+            Self::DrillBass808 => "Drill 808 (gritty)",
+            Self::ChoirPad => "Dark Choir Pad",
+            Self::TrapLead => "Trap Synth Lead",
+            Self::LofiKeys => "Lo-fi Keys",
+            Self::JazzVibes => "Jazz Vibes",
+            Self::GFunkLead => "G-Funk Whistle Lead",
+            Self::BrassStab => "Soul Brass Stab",
+            Self::NeuroBass => "Neuro Bass",
+            Self::FmGrowl => "FM Growl Bass",
+            Self::HooverLead => "Rave Hoover",
+            Self::RaveStab => "Rave Stab",
+            Self::SupersawLead => "Supersaw Lead",
+            Self::AcidBass => "Acid 303 Bass",
+            Self::HouseStab => "House Chord Stab",
+            Self::AnalogPad => "Warm Analog Pad",
+            Self::ArpPluck => "Arp Pluck",
+            Self::WobbleBass => "Wobble Bass",
+            Self::DeepHouseBass => "Deep House Bass",
         }
     }
 
@@ -153,6 +211,24 @@ impl GenrePreset {
             Self::ReeseBass | Self::SubBass | Self::LiquidPad => Genre::DrumAndBass,
             Self::GarageOrgan | Self::TwoStepStab | Self::GarageBass => Genre::Garage,
             Self::ChamberStrings | Self::Pizzicato => Genre::Classical,
+            Self::DrillBass808 => Genre::Trap,
+            Self::ChoirPad => Genre::Trap,
+            Self::TrapLead => Genre::Trap,
+            Self::LofiKeys => Genre::HipHop,
+            Self::JazzVibes => Genre::HipHop,
+            Self::GFunkLead => Genre::HipHop,
+            Self::BrassStab => Genre::HipHop,
+            Self::NeuroBass => Genre::DrumAndBass,
+            Self::FmGrowl => Genre::DrumAndBass,
+            Self::HooverLead => Genre::DrumAndBass,
+            Self::RaveStab => Genre::DrumAndBass,
+            Self::SupersawLead => Genre::Electronic,
+            Self::AcidBass => Genre::Electronic,
+            Self::HouseStab => Genre::Electronic,
+            Self::AnalogPad => Genre::Electronic,
+            Self::ArpPluck => Genre::Electronic,
+            Self::WobbleBass => Genre::Electronic,
+            Self::DeepHouseBass => Genre::Electronic,
         }
     }
 
@@ -168,6 +244,24 @@ impl GenrePreset {
             Self::DustyRhodes | Self::GarageOrgan => "🎹",
             Self::LiquidPad => "🌊",
             Self::ChamberStrings | Self::Pizzicato => "🎻",
+            Self::DrillBass808 => "🔊",
+            Self::ChoirPad => "🌊",
+            Self::TrapLead => "⚡",
+            Self::LofiKeys => "🎹",
+            Self::JazzVibes => "🔔",
+            Self::GFunkLead => "🎶",
+            Self::BrassStab => "🎺",
+            Self::NeuroBass => "🔊",
+            Self::FmGrowl => "🔊",
+            Self::HooverLead => "⚡",
+            Self::RaveStab => "⚡",
+            Self::SupersawLead => "⚡",
+            Self::AcidBass => "🔊",
+            Self::HouseStab => "🎹",
+            Self::AnalogPad => "🌊",
+            Self::ArpPluck => "⚡",
+            Self::WobbleBass => "🔊",
+            Self::DeepHouseBass => "🔊",
         }
     }
 
@@ -175,7 +269,12 @@ impl GenrePreset {
     pub fn is_bass(&self) -> bool {
         matches!(
             self,
-            Self::Bass808 | Self::BoomBapBass | Self::ReeseBass | Self::SubBass | Self::GarageBass
+            Self::Bass808
+                | Self::BoomBapBass
+                | Self::ReeseBass
+                | Self::SubBass
+                | Self::GarageBass
+                | Self::DrillBass808 | Self::NeuroBass | Self::FmGrowl | Self::AcidBass | Self::WobbleBass | Self::DeepHouseBass
         )
     }
 
@@ -191,11 +290,28 @@ pub enum DrumKit {
     BoomBap,
     Jungle,
     TwoStep,
+    House909,
+    Techno,
+    Electro80s,
+    LofiDusty,
+    UkDrill,
+    Halftime,
 }
 
 impl DrumKit {
     pub fn all() -> &'static [DrumKit] {
-        &[Self::Trap808, Self::BoomBap, Self::Jungle, Self::TwoStep]
+        &[
+            Self::Trap808,
+            Self::BoomBap,
+            Self::Jungle,
+            Self::TwoStep,
+            Self::House909,
+            Self::Techno,
+            Self::Electro80s,
+            Self::LofiDusty,
+            Self::UkDrill,
+            Self::Halftime,
+        ]
     }
 
     pub fn label(&self) -> &'static str {
@@ -204,6 +320,12 @@ impl DrumKit {
             Self::BoomBap => "Boom Bap Kit",
             Self::Jungle => "D&B / Jungle Kit",
             Self::TwoStep => "UK Garage Kit",
+            Self::House909 => "House 909 Kit",
+            Self::Techno => "Techno Warehouse Kit",
+            Self::Electro80s => "Electro / 80s Kit",
+            Self::LofiDusty => "Lo-fi Dusty Kit",
+            Self::UkDrill => "UK Drill Kit",
+            Self::Halftime => "Neuro / Halftime DnB Kit",
         }
     }
 
@@ -213,6 +335,12 @@ impl DrumKit {
             Self::BoomBap => Genre::HipHop,
             Self::Jungle => Genre::DrumAndBass,
             Self::TwoStep => Genre::Garage,
+            Self::House909 => Genre::Electronic,
+            Self::Techno => Genre::Electronic,
+            Self::Electro80s => Genre::Electronic,
+            Self::LofiDusty => Genre::HipHop,
+            Self::UkDrill => Genre::Trap,
+            Self::Halftime => Genre::DrumAndBass,
         }
     }
 
@@ -590,6 +718,24 @@ pub fn preset_nominal_params(preset: GenrePreset) -> SynthParams {
         GenrePreset::GarageBass => (0.003, 0.3, 0.75, 0.1, 0.004, 0.35),
         GenrePreset::ChamberStrings => (0.28, 0.6, 0.85, 0.7, 0.009, 0.0),
         GenrePreset::Pizzicato => (0.001, 0.38, 0.0, 0.18, 0.003, 0.0),
+        GenrePreset::DrillBass808 => (0.002, 2.6, 0.0, 0.4, 0.0, 0.75),
+        GenrePreset::ChoirPad => (0.45, 1.0, 0.85, 1.4, 0.008, 0.0),
+        GenrePreset::TrapLead => (0.004, 0.5, 0.6, 0.25, 0.006, 0.15),
+        GenrePreset::LofiKeys => (0.004, 1.6, 0.15, 0.5, 0.004, 0.18),
+        GenrePreset::JazzVibes => (0.001, 2.2, 0.0, 1.0, 0.0, 0.0),
+        GenrePreset::GFunkLead => (0.03, 0.3, 0.9, 0.25, 0.0, 0.0),
+        GenrePreset::BrassStab => (0.012, 0.4, 0.5, 0.15, 0.008, 0.2),
+        GenrePreset::NeuroBass => (0.004, 0.4, 0.85, 0.12, 0.02, 0.6),
+        GenrePreset::FmGrowl => (0.003, 0.35, 0.8, 0.1, 0.0, 0.5),
+        GenrePreset::HooverLead => (0.02, 0.5, 0.8, 0.35, 0.025, 0.25),
+        GenrePreset::RaveStab => (0.001, 0.25, 0.0, 0.15, 0.01, 0.2),
+        GenrePreset::SupersawLead => (0.006, 0.6, 0.8, 0.35, 0.022, 0.05),
+        GenrePreset::AcidBass => (0.002, 0.3, 0.4, 0.08, 0.0, 0.4),
+        GenrePreset::HouseStab => (0.002, 0.3, 0.05, 0.2, 0.006, 0.05),
+        GenrePreset::AnalogPad => (0.6, 1.5, 0.8, 1.8, 0.014, 0.0),
+        GenrePreset::ArpPluck => (0.001, 0.28, 0.0, 0.2, 0.008, 0.05),
+        GenrePreset::WobbleBass => (0.005, 0.3, 0.9, 0.12, 0.012, 0.45),
+        GenrePreset::DeepHouseBass => (0.003, 0.4, 0.5, 0.1, 0.0, 0.15),
     };
     SynthParams {
         sample_kind: SampleKind::Piano,

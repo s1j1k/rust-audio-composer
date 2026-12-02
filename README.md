@@ -90,12 +90,13 @@ Why local Wi-Fi instead of the internet? Same-room Wi-Fi is a few milliseconds. 
 
 **Genre presets (synthesized in real time, no downloads).** Velocity changes tone as well as volume, and pressure from a phone or mouse drag opens the sound up.
 
-| Genre | Melodic | Drum kit |
-|-------|---------|----------|
-| Trap | 808 Bass (pitch drop + saturation), Trap Bell (FM), Dark Pluck | Trap 808 Kit |
-| Hip Hop | Dusty Rhodes (FM electric piano with velocity "bark"), Boom Bap Bass | Boom Bap Kit (lo-fi processed) |
-| Drum & Bass | Reese Bass (detuned, moving filter), Sub Bass, Liquid Pad | D&B / Jungle Kit |
+| Genre | Melodic | Drum kits |
+|-------|---------|-----------|
+| Trap / Drill | 808 Bass (pitch drop + saturation), Drill 808 (gritty, longer glide), Trap Bell (FM), Dark Pluck, Trap Synth Lead, Dark Choir Pad | Trap 808 Kit, UK Drill Kit |
+| Hip Hop | Dusty Rhodes (FM electric piano with velocity "bark"), Lo-fi Keys (wobbly Wurli), Jazz Vibes, G-Funk Whistle Lead, Soul Brass Stab, Boom Bap Bass | Boom Bap Kit, Lo-fi Dusty Kit (both lo-fi processed) |
+| Drum & Bass | Reese Bass (detuned, moving filter), Neuro Bass, FM Growl Bass, Sub Bass, Rave Hoover, Rave Stab, Liquid Pad | D&B / Jungle Kit, Neuro / Halftime DnB Kit |
 | UK Garage | Garage Organ stab, 2-Step Chord Stab, Garage Bass | UK Garage Kit |
+| Electronic | Supersaw Lead, Acid 303 Bass (velocity = accent), Wobble Bass, Deep House Bass, House Chord Stab, Arp Pluck, Warm Analog Pad | House 909 Kit, Techno Warehouse Kit, Electro / 80s Kit |
 | Classical | Chamber Strings (bowed swell + vibrato), Pizzicato, **Piano**, **Concert Harp** | — |
 
 **Sampled instruments (free CC0 recordings).**

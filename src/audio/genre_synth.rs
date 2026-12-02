@@ -289,6 +289,296 @@ fn patch(preset: GenrePreset) -> Patch {
             gain: 0.5,
             ..BASE
         },
+
+        // ---- Trap / drill ----
+        // Harder, longer-gliding 808 with more harmonics (drive is set in the nominal params).
+        GenrePreset::DrillBass808 => Patch {
+            osc: [osc(Sine, 1.0, 0.0, 1), osc(Triangle, 0.22, 12.0, 1)],
+            pitch_env_semis: 12.0,
+            pitch_env_time: 0.07,
+            cutoff_hz: 3400.0,
+            vel_cutoff_oct: 0.7,
+            amp_vel_curve: 0.85,
+            pressure_cutoff_oct: 1.0,
+            gain: 0.8,
+            mono: true,
+            ..BASE
+        },
+        // Breathy, dark "ooh" pad: filtered square + saw with noise and slow vibrato.
+        GenrePreset::ChoirPad => Patch {
+            osc: [osc(Square, 0.45, 0.0, 3), osc(Saw, 0.25, 12.0, 2)],
+            noise: 0.04,
+            noise_decay: 2.0,
+            cutoff_hz: 1100.0,
+            resonance: 0.35,
+            keytrack: 0.4,
+            vibrato_rate: 4.8,
+            vibrato_semis: 0.08,
+            vibrato_delay: 0.4,
+            lfo_cutoff_rate: 0.3,
+            lfo_cutoff_oct: 0.25,
+            vel_attack: 0.6,
+            vel_cutoff_oct: 0.7,
+            pressure_cutoff_oct: 1.8,
+            gain: 0.18,
+            ..BASE
+        },
+        GenrePreset::TrapLead => Patch {
+            osc: [osc(Square, 0.55, 0.0, 2), osc(Saw, 0.35, 12.0, 1)],
+            cutoff_hz: 2800.0,
+            resonance: 0.2,
+            keytrack: 0.5,
+            fenv_oct: 1.5,
+            fenv_decay: 0.18,
+            vibrato_rate: 5.5,
+            vibrato_semis: 0.15,
+            vibrato_delay: 0.25,
+            vel_cutoff_oct: 1.2,
+            gain: 0.32,
+            mono: true,
+            ..BASE
+        },
+
+        // ---- Hip hop / lo-fi ----
+        // Wurli-ish FM keys with a slow tape wobble.
+        GenrePreset::LofiKeys => Patch {
+            osc: [osc(Sine, 1.0, 0.0, 1), osc(Triangle, 0.15, 12.0, 1)],
+            fm: Some(Fm {
+                ratio: 1.0,
+                index: 0.9,
+                index_decay: 0.3,
+                vel_index: 1.0,
+                tine_ratio: 7.0,
+                tine_level: 0.03,
+            }),
+            cutoff_hz: 2600.0,
+            keytrack: 0.3,
+            vel_cutoff_oct: 1.0,
+            vibrato_rate: 0.8,
+            vibrato_semis: 0.12,
+            amp_vel_curve: 1.4,
+            gain: 0.5,
+            ..BASE
+        },
+        // Vibraphone: FM bar (ratio 4) with motor tremolo-like vibrato.
+        GenrePreset::JazzVibes => Patch {
+            osc: [osc(Sine, 1.0, 0.0, 1), osc(Sine, 0.1, 24.0, 1)],
+            fm: Some(Fm {
+                ratio: 4.0,
+                index: 1.4,
+                index_decay: 0.25,
+                vel_index: 0.9,
+                tine_ratio: 10.0,
+                tine_level: 0.04,
+            }),
+            cutoff_hz: 9000.0,
+            vel_cutoff_oct: 0.8,
+            vibrato_rate: 5.5,
+            vibrato_semis: 0.04,
+            amp_vel_curve: 1.4,
+            gain: 0.34,
+            ..BASE
+        },
+        // West-coast portamento-style sine whistle with wide, slow vibrato.
+        GenrePreset::GFunkLead => Patch {
+            osc: [osc(Sine, 0.9, 0.0, 1), osc(Triangle, 0.2, 12.0, 1)],
+            cutoff_hz: 5000.0,
+            vibrato_rate: 5.2,
+            vibrato_semis: 0.35,
+            vibrato_delay: 0.18,
+            vel_attack: 0.4,
+            vel_cutoff_oct: 0.5,
+            pressure_cutoff_oct: 0.6,
+            gain: 0.3,
+            mono: true,
+            ..BASE
+        },
+        GenrePreset::BrassStab => Patch {
+            osc: [osc(Saw, 0.6, 0.0, 3), osc(Saw, 0.25, 12.0, 1)],
+            noise: 0.03,
+            noise_decay: 0.02,
+            cutoff_hz: 900.0,
+            resonance: 0.12,
+            keytrack: 0.5,
+            fenv_oct: 2.4,
+            fenv_decay: 0.12,
+            vel_cutoff_oct: 1.6,
+            vel_attack: 0.5,
+            pressure_cutoff_oct: 1.5,
+            gain: 0.42,
+            ..BASE
+        },
+
+        // ---- Drum & bass ----
+        // Detuned, resonant saws with a fast filter wobble: the modern neurofunk mid-bass.
+        GenrePreset::NeuroBass => Patch {
+            osc: [osc(Saw, 0.55, 0.0, 3), osc(Square, 0.4, -12.0, 2)],
+            sub: 0.45,
+            cutoff_hz: 520.0,
+            resonance: 0.6,
+            keytrack: 0.3,
+            fenv_oct: 1.8,
+            fenv_decay: 0.09,
+            lfo_cutoff_rate: 2.0,
+            lfo_cutoff_oct: 1.4,
+            vel_cutoff_oct: 1.0,
+            pressure_cutoff_oct: 2.5,
+            gain: 0.5,
+            mono: true,
+            ..BASE
+        },
+        // Sub-octave FM modulator gives the vowel-ish "growl"; the LFO makes it talk.
+        GenrePreset::FmGrowl => Patch {
+            osc: [osc(Sine, 1.0, 0.0, 1), osc(Saw, 0.2, 0.0, 2)],
+            sub: 0.4,
+            fm: Some(Fm {
+                ratio: 0.5,
+                index: 4.5,
+                index_decay: 3.0,
+                vel_index: 0.6,
+                tine_ratio: 0.0,
+                tine_level: 0.0,
+            }),
+            cutoff_hz: 1400.0,
+            resonance: 0.45,
+            keytrack: 0.2,
+            lfo_cutoff_rate: 3.0,
+            lfo_cutoff_oct: 1.2,
+            vel_cutoff_oct: 0.8,
+            pressure_cutoff_oct: 2.0,
+            gain: 0.52,
+            mono: true,
+            ..BASE
+        },
+        // Classic rave "hoover": heavily detuned saws that swoop up into the note.
+        GenrePreset::HooverLead => Patch {
+            osc: [osc(Saw, 0.55, 0.0, 3), osc(Saw, 0.45, -12.0, 3)],
+            pitch_env_semis: -7.0,
+            pitch_env_time: 0.12,
+            cutoff_hz: 2400.0,
+            resonance: 0.2,
+            keytrack: 0.4,
+            vibrato_rate: 6.0,
+            vibrato_semis: 0.2,
+            vibrato_delay: 0.2,
+            vel_cutoff_oct: 1.0,
+            pressure_cutoff_oct: 1.5,
+            gain: 0.36,
+            mono: true,
+            ..BASE
+        },
+        GenrePreset::RaveStab => Patch {
+            osc: [osc(Square, 0.5, 0.0, 2), osc(Saw, 0.4, 12.0, 2)],
+            noise: 0.05,
+            noise_decay: 0.01,
+            cutoff_hz: 1800.0,
+            resonance: 0.3,
+            keytrack: 0.4,
+            fenv_oct: 3.0,
+            fenv_decay: 0.08,
+            vel_cutoff_oct: 1.4,
+            gain: 0.4,
+            ..BASE
+        },
+
+        // ---- Electronic (house / techno / EDM / synthwave) ----
+        GenrePreset::SupersawLead => Patch {
+            osc: [osc(Saw, 0.5, 0.0, 3), osc(Saw, 0.35, 12.0, 3)],
+            sub: 0.15,
+            cutoff_hz: 4500.0,
+            resonance: 0.1,
+            keytrack: 0.4,
+            fenv_oct: 1.0,
+            fenv_decay: 0.25,
+            vibrato_rate: 5.5,
+            vibrato_semis: 0.06,
+            vibrato_delay: 0.35,
+            vel_cutoff_oct: 1.0,
+            pressure_cutoff_oct: 1.2,
+            gain: 0.3,
+            ..BASE
+        },
+        // 303-style: one saw, screaming resonance, snappy filter envelope; velocity = accent.
+        GenrePreset::AcidBass => Patch {
+            osc: [osc(Saw, 0.9, 0.0, 1), OFF],
+            cutoff_hz: 260.0,
+            resonance: 0.82,
+            keytrack: 0.5,
+            fenv_oct: 3.6,
+            fenv_decay: 0.16,
+            vel_cutoff_oct: 2.2,
+            amp_vel_curve: 1.0,
+            pressure_cutoff_oct: 2.5,
+            gain: 0.52,
+            mono: true,
+            ..BASE
+        },
+        // Organ-ish minor-7th stab sound (play it as chords).
+        GenrePreset::HouseStab => Patch {
+            osc: [osc(Square, 0.45, 0.0, 2), osc(Saw, 0.35, 12.0, 1)],
+            sub: 0.15,
+            cutoff_hz: 1500.0,
+            resonance: 0.25,
+            keytrack: 0.4,
+            fenv_oct: 2.2,
+            fenv_decay: 0.1,
+            vel_cutoff_oct: 1.2,
+            gain: 0.38,
+            ..BASE
+        },
+        GenrePreset::AnalogPad => Patch {
+            osc: [osc(Saw, 0.45, 0.0, 3), osc(Square, 0.25, -12.0, 2)],
+            cutoff_hz: 1200.0,
+            resonance: 0.18,
+            keytrack: 0.3,
+            lfo_cutoff_rate: 0.12,
+            lfo_cutoff_oct: 0.6,
+            vibrato_rate: 0.4,
+            vibrato_semis: 0.05,
+            vel_attack: 0.5,
+            vel_cutoff_oct: 0.6,
+            pressure_cutoff_oct: 2.0,
+            gain: 0.26,
+            ..BASE
+        },
+        GenrePreset::ArpPluck => Patch {
+            osc: [osc(Saw, 0.6, 0.0, 2), osc(Square, 0.3, 12.0, 1)],
+            cutoff_hz: 500.0,
+            resonance: 0.35,
+            keytrack: 0.6,
+            fenv_oct: 4.5,
+            fenv_decay: 0.09,
+            vel_cutoff_oct: 1.4,
+            gain: 0.46,
+            ..BASE
+        },
+        // Dubstep-style wobble: the LFO sweeps the filter (pressure pushes it further).
+        GenrePreset::WobbleBass => Patch {
+            osc: [osc(Saw, 0.6, 0.0, 2), osc(Square, 0.45, -12.0, 1)],
+            sub: 0.5,
+            cutoff_hz: 380.0,
+            resonance: 0.55,
+            keytrack: 0.2,
+            lfo_cutoff_rate: 4.0,
+            lfo_cutoff_oct: 2.2,
+            vel_cutoff_oct: 0.8,
+            pressure_cutoff_oct: 2.5,
+            gain: 0.5,
+            mono: true,
+            ..BASE
+        },
+        GenrePreset::DeepHouseBass => Patch {
+            osc: [osc(Sine, 0.8, 0.0, 1), osc(Saw, 0.25, 0.0, 1)],
+            sub: 0.3,
+            cutoff_hz: 700.0,
+            resonance: 0.2,
+            fenv_oct: 1.6,
+            fenv_decay: 0.12,
+            vel_cutoff_oct: 0.9,
+            gain: 0.6,
+            mono: true,
+            ..BASE
+        },
     }
 }
 
@@ -814,5 +1104,27 @@ mod tests {
             v.next_sample();
         }
         assert!(!v.is_active());
+    }
+}
+
+#[cfg(test)]
+mod loudness_report {
+    use super::*;
+    use crate::model::instrument::GenrePreset;
+
+    /// `cargo test loudness -- --ignored --nocapture` prints each preset's level, to
+    /// balance new presets against the old ones.
+    #[test]
+    #[ignore]
+    fn loudness() {
+        for &p in GenrePreset::all() {
+            let note = if p.is_bass() { 36 } else { 60 };
+            let mut v = GenreVoice::new(44_100.0);
+            v.trigger(p, note, 0.8, Macros::for_preset(p, None, 1.0), 0);
+            let buf: Vec<f32> = (0..22_050).map(|_| v.next_sample()).collect();
+            let rms = (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt();
+            let peak = buf.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+            println!("{:<26} rms {:.3}  peak {:.3}", p.label(), rms, peak);
+        }
     }
 }
