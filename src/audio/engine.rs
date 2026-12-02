@@ -458,6 +458,11 @@ pub fn trigger_note(
                 synth.kit_hit(*kit, kind, velocity);
             }
         }
+        InstrumentId::SampleKit(name) => {
+            if let Some(kind) = drum_for_pitch(pitch) {
+                synth.sample_kit_hit(name, kind, velocity);
+            }
+        }
         InstrumentId::Preset(preset) => {
             let macros = Macros::for_preset(*preset, None, track_filter);
             synth.preset_note_on(*preset, pitch, velocity, macros);

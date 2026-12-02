@@ -114,6 +114,26 @@ Multi-velocity instruments crossfade between real soft and hard recordings, so s
 
 Drum kits play from the General MIDI drum map *and* from any octave (C = kick, D = snare, F♯ = closed hat, A♯ = open hat…), so they work from a phone. Closed hats choke open hats.
 
+### Sound packs (optional downloads)
+
+The built-in instruments above are synthesized: always there, no download. **Sound packs**
+add real recordings on top. Open **View → Instrument library → Sound packs** and download
+one pack, single instruments, or **Download all packs** (about 145 MB). Installed sounds
+appear in every instrument picker under *Pack: …* (drum kits on drum tracks).
+
+| Pack | Instruments | Drum kit | Size |
+|------|-------------|----------|------|
+| Electronic Synths | Synth Bass 1 & 2, Synth Bass & Lead, Square Lead, Crystal, Sweep Pad, Fifths Lead, Sci-Fi | Analog Kit 2 | ~38 MB |
+| Hip Hop & Soul | FM Piano 1 & 2, Finger Bass, Lately Bass, Old Upright Piano, Synth Brass, Jazz Guitar | Acoustic Kit (Muldjord) | ~40 MB |
+| DnB & Atmospheres | Choir Pad, Synth Strings 1 & 2, Bowed Pad, Soundtrack Pad, New Age Pad, Goblins, Hang Drum, Tubular Bells | — | ~48 MB |
+| World & Acoustic | Nylon Guitar, Ukulele, Ocarina, Button Accordion, Timpani, Glass Harp | World Percussion Kit | ~19 MB |
+
+Everything comes from the [FreePats](https://freepats.zenvoid.org) project and is public
+domain (CC0), except the acoustic kit: MuldjordKit by Lars Muldjord, CC BY 4.0 — credit
+*"Drum samples provided by DrumGizmo.org"* when you release music that uses it. Packs
+download only the samples ChorDAW plays (one per key, at a strong velocity) straight from
+the FreePats repositories on GitHub.
+
 ### Instrument Library (more instruments from single-note samples)
 
 Open **View → Instrument library**, or **Browse more instruments…** under the instrument picker. Instruments are built from **individual recorded notes only**: no loops or beat samples, so everything you make is played from scratch. Each note you add becomes a key, and the keys in between repitch the nearest note.

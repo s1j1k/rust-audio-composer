@@ -388,6 +388,13 @@ impl SynthEngine {
         self.play_drum(sample, kind, velocity);
     }
 
+    /// A hit from a sampled kit in the library (silent while the kit is still loading).
+    pub fn sample_kit_hit(&mut self, name: &str, kind: DrumKind, velocity: f32) {
+        if let Some(sample) = crate::library::kit_sounds(name, self.sample_rate).and_then(|k| k.get(&kind).cloned()) {
+            self.play_drum(sample, kind, velocity);
+        }
+    }
+
     /// Play a raw sample once at its own pitch (previewing sounds in the library).
     pub fn audition(&mut self, sample: Arc<Vec<f32>>) {
         let slot = self.drum_voice_slot();

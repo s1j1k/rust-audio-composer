@@ -76,6 +76,9 @@ fn render_track_buffer(
         // Offline render can't wait for the background loader.
         crate::library::load_blocking(name, sample_rate);
     }
+    if let InstrumentId::SampleKit(name) = &track.instrument {
+        crate::library::load_kit_blocking(name, sample_rate);
+    }
     let track_filter = track.effects.effective_lowpass();
     let secs_per_sample = 1.0 / sample_rate as f64;
     let beats_per_sec = project.beats_per_second();

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Packs,
     Mine,
     Freesound,
     Folder,
@@ -35,6 +36,8 @@ enum Job {
     Progress(String),
     Added(Result<String, String>),
     Scanned(Vec<FolderItem>),
+    /// Sound pack downloads finished: a summary, or what failed.
+    PacksDone(Result<String, String>),
 }
 
 pub struct LibraryUi {
@@ -69,7 +72,7 @@ impl Default for LibraryUi {
     fn default() -> Self {
         let (tx, rx) = channel();
         Self {
-            tab: Tab::Mine,
+            tab: Tab::Packs,
             api_key: String::new(),
             key_loaded: false,
             show_key: false,
@@ -133,6 +136,8 @@ fn show_library(app: &mut DAWApp, ui: &mut Ui) {
     );
     ui.horizontal(|ui| {
         let s = &mut app.library_ui.tab;
+        ui.selectable_value(s, Tab::Packs, format!("{} Sound packs", egui_phosphor::regular::PACKAGE))
+            .on_hover_text("Download ready-made instruments and drum kits by style");
         ui.selectable_value(s, Tab::Mine, "My instruments");
         ui.selectable_value(s, Tab::Freesound, "Freesound");
         ui.selectable_value(s, Tab::Folder, "Import folder");
@@ -152,6 +157,7 @@ fn show_library(app: &mut DAWApp, ui: &mut Ui) {
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         match app.library_ui.tab {
+            Tab::Packs => packs_tab(app, ui),
             Tab::Mine => mine_tab(app, ui),
             Tab::Freesound => freesound_tab(app, ui),
             Tab::Folder => folder_tab(app, ui),
@@ -203,6 +209,10 @@ fn poll_jobs(app: &mut DAWApp) {
                 }
                 lib.message = Some(r);
             }
+            Job::PacksDone(r) => {
+                lib.busy = None;
+                lib.message = Some(r);
+            }
             Job::Scanned(items) => {
                 lib.busy = None;
                 let named = items.iter().filter(|i| i.midi.is_some()).count();
@@ -215,6 +225,117 @@ fn poll_jobs(app: &mut DAWApp) {
             }
         }
     }
+}
+
+// ---- Sound packs -------------------------------------------------------------------
+
+fn packs_tab(app: &mut DAWApp, ui: &mut Ui) {
+    use library::packs::{self, PACKS};
+    ui.label(
+        RichText::new(
+            "The built-in instruments are synthesized and always available. Sound packs add \
+             real recordings on top, from the FreePats project (public domain / CC0, plus one \
+             CC BY drum kit). They download once, then show up in the instrument pickers under \
+             \"Pack: …\". Install one pack or all of them.",
+        )
+        .small()
+        .color(Color32::GRAY),
+    );
+    let busy = app.library_ui.busy.is_some();
+    let missing_all: Vec<(&'static str, &'static str)> = PACKS
+        .iter()
+        .flat_map(|p| p.items.iter().filter(|i| !packs::is_installed(i)).map(move |i| (p.id, i.name)))
+        .collect();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!busy && !missing_all.is_empty(), egui::Button::new(format!("{} Download all packs", egui_phosphor::regular::DOWNLOAD_SIMPLE)))
+            .on_hover_text(format!(
+                "Every instrument and kit from every pack (about {} MB)",
+                PACKS.iter().map(|p| p.size_mb).sum::<u32>()
+            ))
+            .clicked()
+        {
+            start_pack_install(&mut app.library_ui, missing_all.clone());
+        }
+        if missing_all.is_empty() {
+            ui.label(RichText::new("All packs installed").color(Color32::LIGHT_GREEN));
+        }
+    });
+    ui.add_space(4.0);
+    for pack in PACKS {
+        let (have, total) = packs::progress(pack);
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(pack.name).strong());
+                ui.label(RichText::new(format!("~{} MB · {have}/{total} installed", pack.size_mb)).small().color(if have == total { Color32::LIGHT_GREEN } else { Color32::GRAY }));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let missing: Vec<(&'static str, &'static str)> =
+                        pack.items.iter().filter(|i| !packs::is_installed(i)).map(|i| (pack.id, i.name)).collect();
+                    let label = if have == 0 { "Download pack" } else { "Download the rest" };
+                    if have < total && ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                        start_pack_install(&mut app.library_ui, missing);
+                    }
+                });
+            });
+            ui.label(RichText::new(pack.description).small());
+            for item in pack.items {
+                ui.horizontal(|ui| {
+                    let installed = packs::is_installed(item);
+                    let kit = matches!(item.kind, packs::ItemKind::Kit(_));
+                    ui.label(if installed {
+                        RichText::new("✔").color(Color32::LIGHT_GREEN)
+                    } else {
+                        RichText::new("•").color(Color32::GRAY)
+                    });
+                    ui.label(format!("{}{}", item.name, if kit { "  (drum kit)" } else { "" }));
+                    ui.label(RichText::new(item.blurb).small().color(Color32::GRAY));
+                    if item.license != "Creative Commons 0" {
+                        license_badge(ui, item.license);
+                    }
+                    if !installed && ui.add_enabled(!busy, egui::Button::new("Get").small()).clicked() {
+                        start_pack_install(&mut app.library_ui, vec![(pack.id, item.name)]);
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// Install pack items `(pack id, item name)` one after another in the background.
+fn start_pack_install(lib: &mut LibraryUi, items: Vec<(&'static str, &'static str)>) {
+    use library::packs;
+    if items.is_empty() {
+        return;
+    }
+    lib.busy = Some(format!("Downloading {} instrument{}…", items.len(), if items.len() == 1 { "" } else { "s" }));
+    let tx = lib.tx.clone();
+    std::thread::spawn(move || {
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for (n, (pack_id, name)) in items.iter().enumerate() {
+            let Some(pack) = packs::get(pack_id) else { continue };
+            let Some(item) = pack.items.iter().find(|i| i.name == *name) else { continue };
+            let total = items.len();
+            let tx2 = tx.clone();
+            let report = move |m: String| {
+                let _ = tx2.send(Job::Progress(format!("[{}/{total}] {m}", n + 1)));
+            };
+            match packs::install_item(pack, item, &report) {
+                Ok(()) => done.push(item.name),
+                Err(e) => failed.push(e),
+            }
+        }
+        let msg = if failed.is_empty() {
+            Ok(format!("Installed {}", done.join(", ")))
+        } else if done.is_empty() {
+            Err(format!("Nothing installed: {}", failed.join("; ")))
+        } else {
+            Err(format!("Installed {}; failed: {}", done.join(", "), failed.join("; ")))
+        };
+        let _ = tx.send(Job::PacksDone(msg));
+    });
 }
 
 // ---- My instruments ----------------------------------------------------------------
@@ -231,7 +352,13 @@ fn mine_tab(app: &mut DAWApp, ui: &mut Ui) {
         .get(app.current_track)
         .map(|t| !t.is_drum())
         .unwrap_or(false);
+    let drum_track = app.project.tracks.get(app.current_track).map(|t| t.is_drum()).unwrap_or(false);
     for inst in instruments {
+        if inst.is_kit() {
+            kit_card(app, ui, &inst, drum_track);
+            ui.add_space(4.0);
+            continue;
+        }
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -241,6 +368,9 @@ fn mine_tab(app: &mut DAWApp, ui: &mut Ui) {
                         .small()
                         .color(Color32::GRAY),
                 );
+                if let Some(p) = &inst.pack {
+                    ui.label(RichText::new(format!("from {p}")).small().color(Color32::GRAY));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if app.library_ui.confirm_delete.as_deref() == Some(inst.name.as_str()) {
                         if ui.button(RichText::new("Really delete").color(Color32::LIGHT_RED)).clicked() {
@@ -344,6 +474,64 @@ fn mine_tab(app: &mut DAWApp, ui: &mut Ui) {
         });
         ui.add_space(4.0);
     }
+}
+
+/// A sampled drum kit in "My instruments": hear each drum, use it, delete it.
+fn kit_card(app: &mut DAWApp, ui: &mut Ui, inst: &library::LibraryInstrument, drum_track: bool) {
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("♪ {}", inst.name)).strong());
+            ui.label(RichText::new(format!("drum kit · {} sounds", inst.kit.len())).small().color(Color32::GRAY));
+            if let Some(p) = &inst.pack {
+                ui.label(RichText::new(format!("from {p}")).small().color(Color32::GRAY));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if app.library_ui.confirm_delete.as_deref() == Some(inst.name.as_str()) {
+                    if ui.button(RichText::new("Really delete").color(Color32::LIGHT_RED)).clicked() {
+                        app.library_ui.message = Some(library::delete(&inst.name).map(|_| format!("Deleted {}", inst.name)));
+                        app.library_ui.confirm_delete = None;
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        app.library_ui.confirm_delete = None;
+                    }
+                } else if ui.small_button("Delete").clicked() {
+                    app.library_ui.confirm_delete = Some(inst.name.clone());
+                }
+                if ui
+                    .add_enabled(drum_track, egui::Button::new("Use on track"))
+                    .on_disabled_hover_text("Select a drum track first")
+                    .clicked()
+                    && app.set_track_instrument(InstrumentId::SampleKit(inst.name.clone()))
+                {
+                    app.status_message = Some(format!("Drum kit: {}", inst.name));
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            for kind in crate::model::DrumKind::all() {
+                if !inst.kit.iter().any(|k| k.kind == *kind) {
+                    continue;
+                }
+                if ui.small_button(kind.label()).on_hover_text("Click to hear").clicked() {
+                    let rate = app.audio.sample_rate();
+                    library::load_kit_blocking(&inst.name, rate);
+                    if let Ok(mut eng) = app.audio_engine.lock() {
+                        eng.synth.sample_kit_hit(&inst.name, *kind, 0.85);
+                    }
+                }
+            }
+        });
+        let credits = inst.credits();
+        if credits.iter().any(|c| c.needs_attribution()) {
+            let c = &credits[0];
+            ui.label(
+                RichText::new(format!("Credit when you publish: {} ({})", c.author, c.license))
+                    .small()
+                    .color(Color32::from_rgb(240, 190, 90)),
+            );
+        }
+    });
 }
 
 // ---- Freesound -------------------------------------------------------------------------

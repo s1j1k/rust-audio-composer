@@ -78,5 +78,8 @@
       that syncs ideas into desktop projects
 - [ ] Web build (egui runs in the browser via WASM; audio via WebAudio) for trying the app
       without installing it
-- [ ] Larger stock instrument set — more drum kits and electronic / DnB / hip hop synths
-      from free, commercially-usable (CC0 / permissive) sources
+- [x] Larger stock instrument set — 18 more synth presets, 6 more synthesized kits, and
+      four optional FreePats sound packs (CC0 / CC BY)
+- [ ] More packs: velocity layers and round-robins from the SFZ files (packs keep one
+      sample per key today), sampled 808/909 one-shots from a CC0 source, VCSL orchestral
+      and percussion pack, loop/one-shot packs for audio clips

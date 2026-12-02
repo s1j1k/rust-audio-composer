@@ -366,6 +366,8 @@ pub enum InstrumentId {
     Kit(DrumKit),
     /// A sample instrument from the user's library (imported note samples).
     Sampled(String),
+    /// A sampled drum kit from the user's library (e.g. installed from a sound pack).
+    SampleKit(String),
 }
 
 impl InstrumentId {
@@ -385,6 +387,7 @@ impl InstrumentId {
             Self::Preset(p) => p.label().to_string(),
             Self::Kit(k) => k.label().to_string(),
             Self::Sampled(name) => name.clone(),
+            Self::SampleKit(name) => name.clone(),
         }
     }
 
@@ -404,11 +407,12 @@ impl InstrumentId {
             Self::Preset(p) => p.icon(),
             Self::Kit(_) => "♪",
             Self::Sampled(_) => "♫",
+            Self::SampleKit(_) => "♪",
         }
     }
 
     pub fn is_drum_track(&self) -> bool {
-        matches!(self, Self::Drums | Self::Kit(_))
+        matches!(self, Self::Drums | Self::Kit(_) | Self::SampleKit(_))
     }
 
     /// Resolve a picker label back to an instrument (unknown names become `Custom`).
@@ -428,6 +432,9 @@ impl InstrumentId {
         if crate::library::names().iter().any(|n| n == label) {
             return Self::Sampled(label.to_string());
         }
+        if crate::library::kit_names().iter().any(|n| n == label) {
+            return Self::SampleKit(label.to_string());
+        }
         Self::Custom(label.to_string())
     }
 
@@ -442,7 +449,12 @@ impl InstrumentId {
             Self::Organ => Some(SampleKind::Organ),
             Self::Pad => Some(SampleKind::Pad),
             Self::Harp => Some(SampleKind::Harp),
-            Self::Drums | Self::Custom(_) | Self::Preset(_) | Self::Kit(_) | Self::Sampled(_) => None,
+            Self::Drums
+            | Self::Custom(_)
+            | Self::Preset(_)
+            | Self::Kit(_)
+            | Self::Sampled(_)
+            | Self::SampleKit(_) => None,
         }
     }
 

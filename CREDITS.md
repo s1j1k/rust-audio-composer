@@ -49,6 +49,23 @@ software, without asking permission. See: https://creativecommons.org/publicdoma
 The Piano also loads **soft (`vL`) and hard (`vH`) layers** at every C and F♯ from C1 to C8
 from the same CC0 repository, crossfaded by velocity. Cached at `~/rust-audio-composer/multisamples/piano/`.
 
+## Sound packs (optional downloads)
+
+Downloaded on request from the FreePats repositories on GitHub (only the samples used)
+into `~/rust-audio-composer/instruments/`, with each sample's credit stored alongside it.
+
+- **CC0 1.0 (public domain)** — FreePats instruments: synth-bass-1, synth-bass-2,
+  synth-bass-lead, synth-square, synth-crystal, sweep-pad, synth-fifths, synth-scifi,
+  synthesizer-percussion, fm-piano1, fm-piano2, electric-bass-YR, lately-bass,
+  old-piano-FB, synth-brass-1, electric-guitar-FSBS-jazz, synth-pad-choir,
+  synth-strings-1, synth-strings-2, synth-pad-bowed, synth-soundtrack, new-age,
+  synth-goblins, hang-D-minor, tubular-bells1, world-percussion,
+  spanish-classical-guitar, ukulele1, ocarina1, button-accordion-HN, timpani, glass
+  (`github.com/freepats/<name>`).
+- **CC BY 4.0** — *MuldjordKit* by Lars Muldjord (www.drumgizmo.org), FreePats version
+  by roberto@zenvoid.org (github.com/freepats/muldjordkit). Required credit for released
+  music: **"Drum samples provided by DrumGizmo.org"**.
+
 ## Versilian Community Sample Library (VCSL)
 
 | Instrument | Files | License |

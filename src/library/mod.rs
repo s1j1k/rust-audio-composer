@@ -11,6 +11,8 @@
 pub mod audio_files;
 pub mod freesound;
 pub mod notes;
+pub mod packs;
+pub mod sfz;
 
 use crate::audio::multisample::{Zone, ZoneMap};
 use crate::audio::samples::{home_dir, load_wav_with_rate, resample, save_wav_f32};
@@ -68,6 +70,15 @@ pub struct LibraryZone {
     pub credit: SampleCredit,
 }
 
+/// One sound of a sampled drum kit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KitPiece {
+    pub kind: crate::model::DrumKind,
+    /// WAV file name inside the kit's folder.
+    pub file: String,
+    pub credit: SampleCredit,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LibraryInstrument {
     pub name: String,
@@ -75,6 +86,12 @@ pub struct LibraryInstrument {
     /// Release time in seconds after the key is let go.
     #[serde(default = "default_release")]
     pub release: f32,
+    /// Set for a sampled drum kit (then `zones` is empty): one sound per drum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kit: Vec<KitPiece>,
+    /// The sound pack it was installed from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
 }
 
 fn default_release() -> f32 {
@@ -83,7 +100,11 @@ fn default_release() -> f32 {
 
 impl LibraryInstrument {
     pub fn new(name: &str) -> Self {
-        Self { name: name.to_string(), zones: Vec::new(), release: default_release() }
+        Self { name: name.to_string(), zones: Vec::new(), release: default_release(), kit: Vec::new(), pack: None }
+    }
+
+    pub fn is_kit(&self) -> bool {
+        !self.kit.is_empty()
     }
 
     /// "C2 – G5" (or "empty").
@@ -103,9 +124,9 @@ impl LibraryInstrument {
     /// One line per distinct credit, for an attribution list.
     pub fn credits(&self) -> Vec<SampleCredit> {
         let mut out: Vec<SampleCredit> = Vec::new();
-        for z in &self.zones {
-            if !out.contains(&z.credit) {
-                out.push(z.credit.clone());
+        for c in self.zones.iter().map(|z| &z.credit).chain(self.kit.iter().map(|k| &k.credit)) {
+            if !out.contains(c) {
+                out.push(c.clone());
             }
         }
         out
@@ -157,8 +178,26 @@ pub fn list() -> Vec<LibraryInstrument> {
     instruments().read().map(|l| l.clone()).unwrap_or_default()
 }
 
+/// Names of the melodic sample instruments (not drum kits).
 pub fn names() -> Vec<String> {
-    list().into_iter().map(|i| i.name).collect()
+    list().into_iter().filter(|i| !i.is_kit()).map(|i| i.name).collect()
+}
+
+/// Names of the sampled drum kits.
+pub fn kit_names() -> Vec<String> {
+    list().into_iter().filter(|i| i.is_kit()).map(|i| i.name).collect()
+}
+
+/// Is a library instrument (or kit) with this name installed?
+pub fn exists(name: &str) -> bool {
+    list().iter().any(|i| i.name == name)
+}
+
+/// Tag an instrument with the pack it came from.
+pub fn set_pack(name: &str, pack: &str) -> Result<(), String> {
+    let mut inst = get(name).ok_or("No such instrument")?;
+    inst.pack = Some(pack.to_string());
+    save(&inst)
 }
 
 pub fn get(name: &str) -> Option<LibraryInstrument> {
@@ -214,7 +253,7 @@ pub fn remove_zone(name: &str, midi: u8) -> Result<(), String> {
 
 /// A name that isn't taken yet by a library instrument or by one of `others`.
 pub fn unique_name(wanted: &str, others: &[String]) -> String {
-    let taken = |n: &str| names().iter().any(|x| x == n) || others.iter().any(|x| x == n);
+    let taken = |n: &str| exists(n) || others.iter().any(|x| x == n);
     let base = if wanted.trim().is_empty() { "My instrument" } else { wanted.trim() };
     if !taken(base) {
         return base.to_string();
@@ -255,6 +294,108 @@ pub fn add_sample(
     inst.zones.push(LibraryZone { midi, file, credit });
     inst.zones.sort_by_key(|z| z.midi);
     save(&inst)
+}
+
+/// Add (or replace) drum `kind` in sampled kit `name`, creating the kit if needed.
+/// Drum hits are trimmed and normalised like notes (but kept at most 4 s).
+pub fn add_kit_piece(
+    name: &str,
+    kind: crate::model::DrumKind,
+    samples: Vec<f32>,
+    rate: f32,
+    credit: SampleCredit,
+) -> Result<(), String> {
+    if !credit.allowed_in_songs() {
+        return Err(format!(
+            "\"{}\" has the licence \"{}\", which doesn't allow use in songs",
+            credit.title, credit.license
+        ));
+    }
+    let mut inst = get(name).unwrap_or_else(|| LibraryInstrument::new(name));
+    if !inst.zones.is_empty() {
+        return Err(format!("\"{name}\" is a melodic instrument, not a drum kit"));
+    }
+    let mut cleaned = prepare_note_sample(samples, rate);
+    cleaned.truncate((rate * 4.0) as usize);
+    if cleaned.len() < (rate * 0.01) as usize {
+        return Err(format!("\"{}\" is silent or too short", credit.title));
+    }
+    let file = format!("{}.wav", slug(kind.label()));
+    let dir = instrument_dir(name);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    save_wav_f32(&dir.join(&file), &cleaned, rate.round() as u32)?;
+    inst.kit.retain(|k| k.kind != kind);
+    inst.kit.push(KitPiece { kind, file, credit });
+    save(&inst)
+}
+
+// ---- Sampled drum kits (playback) -------------------------------------------------------
+
+/// A kit's sounds at one sample rate.
+pub type KitSounds = HashMap<crate::model::DrumKind, Arc<Vec<f32>>>;
+
+#[derive(Clone)]
+enum KitState {
+    Loading,
+    Ready(Arc<KitSounds>),
+    Failed,
+}
+
+fn kit_cache() -> &'static Mutex<HashMap<(String, u32), KitState>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u32), KitState>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn build_kit(name: &str, sample_rate: f32) -> Option<KitSounds> {
+    let inst = get(name)?;
+    let dir = instrument_dir(name);
+    let mut out = HashMap::new();
+    for k in &inst.kit {
+        if let Ok((data, rate)) = load_wav_with_rate(&dir.join(&k.file)) {
+            out.insert(k.kind, Arc::new(resample(&data, rate, sample_rate)));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The sounds of kit `name`, or None while they load in the background.
+pub fn kit_sounds(name: &str, sample_rate: f32) -> Option<Arc<KitSounds>> {
+    let key = (name.to_string(), sample_rate as u32);
+    let mut c = kit_cache().lock().unwrap_or_else(|e| e.into_inner());
+    match c.get(&key) {
+        Some(KitState::Ready(k)) => Some(k.clone()),
+        Some(_) => None,
+        None => {
+            c.insert(key.clone(), KitState::Loading);
+            let name = name.to_string();
+            std::thread::Builder::new()
+                .name(format!("kit-{name}"))
+                .spawn(move || {
+                    let state = match build_kit(&name, sample_rate) {
+                        Some(k) => KitState::Ready(Arc::new(k)),
+                        None => KitState::Failed,
+                    };
+                    if let Ok(mut c) = kit_cache().lock() {
+                        c.insert(key, state);
+                    }
+                })
+                .ok();
+            None
+        }
+    }
+}
+
+/// Load a kit synchronously (export).
+pub fn load_kit_blocking(name: &str, sample_rate: f32) {
+    let key = (name.to_string(), sample_rate as u32);
+    if matches!(kit_cache().lock().ok().and_then(|c| c.get(&key).cloned()), Some(KitState::Ready(_))) {
+        return;
+    }
+    if let Some(k) = build_kit(name, sample_rate) {
+        if let Ok(mut c) = kit_cache().lock() {
+            c.insert(key, KitState::Ready(Arc::new(k)));
+        }
+    }
 }
 
 /// Trim leading silence, cap the length, normalise the peak and fade the tail, so
@@ -381,6 +522,9 @@ fn cache() -> &'static Cache {
 
 fn invalidate(name: &str) {
     if let Ok(mut c) = cache().lock() {
+        c.retain(|(n, _), _| n != name);
+    }
+    if let Ok(mut c) = kit_cache().lock() {
         c.retain(|(n, _), _| n != name);
     }
 }

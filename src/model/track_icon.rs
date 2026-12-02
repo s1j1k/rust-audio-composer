@@ -91,6 +91,7 @@ impl TrackIcon {
             InstrumentId::Preset(_) => Self::Saw,
             InstrumentId::Custom(_) => Self::Robot,
             InstrumentId::Sampled(_) => Self::Notes,
+            InstrumentId::SampleKit(_) => Self::Drums,
         }
     }
 }

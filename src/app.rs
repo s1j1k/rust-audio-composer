@@ -3652,8 +3652,16 @@ impl DAWApp {
         for c in &self.custom_instruments {
             out.push(("My Instruments".to_string(), InstrumentId::Custom(c.name.clone())));
         }
-        for name in crate::library::names() {
-            out.push(("Sample library".to_string(), InstrumentId::Sampled(name)));
+        // Library instruments: pack instruments grouped by pack, the rest together.
+        let mut library = crate::library::list();
+        library.sort_by_key(|i| i.pack.is_some());
+        for inst in library {
+            let group = match &inst.pack {
+                Some(p) => format!("Pack: {p}"),
+                None => "Sample library".to_string(),
+            };
+            let id = if inst.is_kit() { InstrumentId::SampleKit(inst.name) } else { InstrumentId::Sampled(inst.name) };
+            out.push((group, id));
         }
         out
     }
@@ -3707,6 +3715,11 @@ impl DAWApp {
         if let InstrumentId::Sampled(name) = &instrument {
             self.ensure_library_loaded(name);
         }
+        if let InstrumentId::SampleKit(name) = &instrument {
+            if let Ok(rate) = self.audio_engine.lock().map(|e| e.sample_rate()) {
+                crate::library::load_kit_blocking(name, rate);
+            }
+        }
         if let Some(track) = self.project.tracks.get_mut(self.current_track) {
             track.instrument = instrument;
         }
@@ -3731,8 +3744,14 @@ impl DAWApp {
             Err(_) => return,
         };
         for track in &self.project.tracks {
-            if let InstrumentId::Sampled(name) = &track.instrument {
-                let _ = crate::library::zones(name, rate);
+            match &track.instrument {
+                InstrumentId::Sampled(name) => {
+                    let _ = crate::library::zones(name, rate);
+                }
+                InstrumentId::SampleKit(name) => {
+                    let _ = crate::library::kit_sounds(name, rate);
+                }
+                _ => {}
             }
         }
     }
